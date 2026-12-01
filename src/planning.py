@@ -9,6 +9,7 @@ import yaml
 from habitat_sim.utils.common import quat_from_angle_axis
 from src.motion import build_linear_segment, yaw_steps
 from src.motion_primitives import (ACTION_TYPES, assign_batch_actions,
+                                   rich_action_fallbacks,
                                    generate_curve_action, smooth_clothoid_polyline,
                                    time_parameterize_path)
 
@@ -86,6 +87,16 @@ def load_config(path):
 def yaw_quaternion(yaw):
     """Habitat 绕 Y 轴旋转；JSON 导出时统一转换为 x,y,z,w。"""
     return quat_from_angle_axis(float(yaw), np.array([0.0, 1.0, 0.0]))
+
+
+def rich_action_scales(motion):
+    """返回 rich 动作幅度，并保证圆弧半径不低于底盘约束。"""
+    radius = float(motion.get("actions", {}).get("curve_radius_m", 4.0))
+    minimum = float(motion.get("minimum_turn_radius_m", 1.0))
+    if radius <= 0 or minimum <= 0:
+        raise ValueError("rich 动作半径和底盘最小转弯半径必须为正数")
+    min_scale = min(1.0, minimum / radius)
+    return tuple(sorted({1.0, 0.85, 0.70, min_scale}, reverse=True))
 
 
 def quaternion_xyzw(rotation):
@@ -845,10 +856,13 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
     batch_seed = int(generation.get("batch_seed", nav["seed"]))
     rng = np.random.default_rng(np.random.SeedSequence([
         int(nav["seed"]), int(batch_index), int(batch_size), 0xC10A]))
-    action_plan = assign_batch_actions(
+    requested_action_plan = assign_batch_actions(
         batch_seed, int(batch_size), int(batch_index),
         generation.get("composition_mode", "mixed"),
         float(generation.get("composite_fraction", 0.70)))
+    action_plans = [requested_action_plan] + [
+        {"composition": "fallback", "actions": actions}
+        for actions in rich_action_fallbacks(requested_action_plan["actions"])]
     camera_prior = load_camera_trajectory(config)
     islands = [index for index in range(pathfinder.num_islands)
                if pathfinder.island_area(index) >= nav["min_island_area_m2"]]
@@ -875,11 +889,14 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
     if not islands:
         raise RuntimeError("没有面积符合条件的 NavMesh 连通岛")
 
-    diagnostics = {"generation_profile": "rich", "composition": action_plan["composition"],
+    diagnostics = {"generation_profile": "rich",
+                   "requested_composition": requested_action_plan["composition"],
+                   "requested_actions": requested_action_plan["actions"],
                    "actions": [], "attempts": 0}
-    scale_factors = (1.0, 0.85, 0.70)
+    scale_factors = rich_action_scales(motion)
     attempts_per_scale = int(generation.get("action_attempts_per_scale", 20))
-    for scale in scale_factors:
+    for action_plan in action_plans:
+      for scale in scale_factors:
         for _ in range(attempts_per_scale):
             diagnostics["attempts"] += 1
             island = int(rng.choice(islands))
@@ -921,6 +938,7 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                     raise RuntimeError("时间参数化后的实际逐帧路程超出目标范围")
                 diagnostics.update({"actions": event_records,
                                     "action_types": action_plan["actions"],
+                                    "actual_composition": action_plan["composition"],
                                     "action_scale": scale,
                                     "cumulative_distance_m": actual_length,
                                     "route_island": island,
@@ -933,8 +951,8 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                 diagnostics["last_error"] = str(error)
                 continue
     raise RuntimeError(
-        f"丰富运动路线在三个幅度等级及 {attempts_per_scale} 次重采样后仍不可行："
-        f"{diagnostics.get('last_error', 'unknown')}；动作={action_plan['actions']}")
+        f"丰富运动路线在原计划及 {len(action_plans) - 1} 个备选计划中仍不可行："
+        f"{diagnostics.get('last_error', 'unknown')}；原动作={requested_action_plan['actions']}")
 
 
 def build_motion(pathfinder, points, config):

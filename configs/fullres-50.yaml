@@ -122,7 +122,7 @@ camera:
   # 相机近裁剪平面（米），小于此距离的物体不渲染。
   near_m: 0.05
   # 相机远裁剪平面（米），大于此距离的物体不渲染。
-  far_m: 500.0
+  far_m: 2000.0
   # 独立的深度显示预览；真实 /camera/depth 仍保留 32FC1 米制数据。
   depth_preview:
     # 开关；开启后 MCAP 增加 /camera/depth_preview 话题，便于 Foxglove 直接查看结构。

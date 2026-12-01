@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import re
 import traceback
+import math
 import yaml
-from src.planning import load_config, resolve_path
+from src.planning import load_config, navmesh_agent_radius, resolve_path
 from src.pipeline import run_one
 from src.output_manifest import config_digest, write_batch_manifest
 import habitat_sim as hs
@@ -18,6 +19,8 @@ def required_route_outputs(output_config, navigation_config=None):
     required = ["validation.json"] if output_config.get("validation_json", True) else []
     if output_config.get("poses_json", True):
         required.append("navigation_poses.json")
+    if output_config.get("validation_json", True) and output_config.get("trajectory_topdown", True):
+        required.append("trajectory_tags.json")
     if output_config.get("mcap", False):
         required.append("*.mcap")
     for enabled, filename in (
@@ -34,6 +37,58 @@ def required_route_outputs(output_config, navigation_config=None):
             and (navigation_config or {}).get("use_camera_trajectory_prior", True)):
         required.append("camera_trajectory_density_comparison.png")
     return required
+
+
+def navmesh_cache_matches(cached, requested):
+    """比较 NavMesh 缓存的烘焙参数，避免复用代理尺寸不符的网格。"""
+    keys = ("cell_size_m", "cell_height_m", "agent_width_m", "agent_height_m",
+            "agent_radius_m", "obstacle_clearance_m", "max_climb_m", "max_slope_deg",
+            "edge_max_error_m")
+    return all(key in cached and key in requested and math.isclose(
+        float(cached[key]), float(requested[key]), rel_tol=0.0, abs_tol=1e-9)
+        for key in keys)
+
+
+def navmesh_cache_settings(nav):
+    """构建可持久化、可比较的 NavMesh 烘焙参数记录。"""
+    return {
+        'cell_size_m': float(nav['cell_size_m']),
+        'cell_height_m': float(nav['cell_height_m']),
+        'agent_width_m': float(nav['agent_width_m']),
+        'agent_height_m': float(nav['agent_height_m']),
+        'agent_radius_m': float(navmesh_agent_radius(nav)),
+        'obstacle_clearance_m': float(nav.get('obstacle_clearance_m', 0.0)),
+        'max_climb_m': float(nav['max_climb_m']),
+        'max_slope_deg': float(nav['max_slope_deg']),
+        'edge_max_error_m': float(nav['edge_max_error_m']),
+    }
+
+
+def bake_scene_navmesh(scene_dir, nav):
+    """按配置烘焙 NavMesh 并在成功后写入参数缓存记录。"""
+    scene_dir = Path(scene_dir)
+    stage = json.loads((scene_dir / 'wanda.stage_config.json').read_text(encoding='utf-8'))
+    collision_mesh = Path(stage['collision_asset'])
+    if not collision_mesh.is_absolute():
+        collision_mesh = scene_dir / collision_mesh
+    requested = navmesh_cache_settings(nav)
+    settings = hs.NavMeshSettings(); settings.set_defaults()
+    settings.cell_size, settings.cell_height = nav['cell_size_m'], nav['cell_height_m']
+    settings.agent_radius, settings.agent_height = requested['agent_radius_m'], nav['agent_height_m']
+    settings.agent_max_climb, settings.agent_max_slope = nav['max_climb_m'], nav['max_slope_deg']
+    if nav['edge_max_error_m'] > 0:
+        settings.edge_max_error = nav['edge_max_error_m']
+    bake_cfg = hs.SimulatorConfiguration()
+    bake_cfg.scene_id = str(collision_mesh); bake_cfg.create_renderer = False
+    bake_cfg.load_semantic_mesh = False
+    navmesh_path = scene_dir / 'wanda.navmesh'
+    with hs.Simulator(hs.Configuration(bake_cfg, [hs.agent.AgentConfiguration()])) as bake_sim:
+        if not bake_sim.recompute_navmesh(bake_sim.pathfinder, settings):
+            raise RuntimeError(f'NavMesh 烘焙失败: {scene_dir}')
+        bake_sim.pathfinder.save_nav_mesh(str(navmesh_path))
+    (scene_dir / 'wanda.navmesh.settings.json').write_text(
+        json.dumps(requested, ensure_ascii=False, indent=2), encoding='utf-8')
+    return navmesh_path
 
 
 def is_route_complete(route_dir, report, config):
@@ -76,7 +131,18 @@ def is_route_complete(route_dir, report, config):
     if output_config.get("mcap", False):
         required = [name for name in required if name != "*.mcap"]
         required.append(f"trajectory_{Path(route_dir).name}.mcap")
-    return all((Path(route_dir) / name).is_file() for name in required)
+    if not all((Path(route_dir) / name).is_file() for name in required):
+        return False
+    if output_config.get("validation_json", True) and output_config.get("trajectory_topdown", True):
+        if not isinstance(report.get("tags"), list) or not report["tags"]:
+            return False
+        try:
+            tags = json.loads((route_dir / "trajectory_tags.json").read_text(encoding="utf-8"))
+            if not isinstance(tags, list) or not tags:
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+    return True
 
 
 def effective_config_text(config_path, config):
@@ -129,10 +195,25 @@ def main():
         raise ValueError('generation.trajectory_count 必须为正整数')
     args.output.mkdir(parents=True, exist_ok=True)
     if args.bake_only:
-        run_one(args, config)
+        bake_scene_navmesh(args.scene_dir or resolve_path(config['scene']['directory']),
+                           config['navmesh'])
         return
     failures = []
     scene_dir = args.scene_dir or resolve_path(config['scene']['directory'])
+    navmesh_path = scene_dir / 'wanda.navmesh'
+    navmesh_meta = scene_dir / 'wanda.navmesh.settings.json'
+    nav = config['navmesh']
+    requested_navmesh = navmesh_cache_settings(nav)
+    cached_navmesh = {}
+    if navmesh_meta.is_file():
+        try:
+            cached_navmesh = json.loads(navmesh_meta.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            cached_navmesh = {}
+    needs_bake = (not navmesh_path.is_file()
+                  or not navmesh_cache_matches(cached_navmesh, requested_navmesh))
+    if needs_bake:
+        bake_scene_navmesh(scene_dir, nav)
     sim_config = hs.SimulatorConfiguration()
     sim_config.scene_id = str((scene_dir / 'wanda.stage_config.json').resolve())
     sim_config.enable_physics = False
@@ -155,7 +236,7 @@ def main():
         depth_sensor.hfov = config['camera']['hfov_deg']
         depth_sensor.position = mn.Vector3(0, config['motion']['camera_height_m'], 0)
         depth_sensor.near = config['camera']['near_m']
-        depth_sensor.far = config['camera']['far_m']
+        depth_sensor.far = config['camera'].get('depth_far_m', config['camera']['far_m'])
         sensors.append(depth_sensor)
     if config['output'].get('gaussian_navmesh_overlay', False) and not args.bake_only:
         import numpy as np

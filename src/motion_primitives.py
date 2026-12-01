@@ -55,6 +55,26 @@ def assign_batch_actions(seed, batch_size, route_index, composition_mode="mixed"
     return {"composition": "single", "actions": [single_types[single_index]]}
 
 
+def rich_action_fallbacks(requested_actions):
+    """为无法在场景中落地的 rich 动作生成有限、可审计的替代组合。"""
+    requested = list(requested_actions)
+    curved = [action for action in requested
+              if action in ("arc_u_turn", "s_curve", "tangent_curve")]
+    if not curved:
+        curved = ["s_curve", "tangent_curve", "arc_u_turn"]
+    alternatives = []
+    for action in curved:
+        candidate = [action]
+        if candidate != requested and candidate not in alternatives:
+            alternatives.append(candidate)
+    if len(curved) > 1:
+        for first, second in zip(curved, curved[1:]):
+            candidate = [first, second]
+            if candidate != requested and candidate not in alternatives:
+                alternatives.append(candidate)
+    return alternatives
+
+
 def _integrate_turn(start_xz, heading, signed_angle, radius, spacing):
     """以线性曲率渐变积分一段入口、恒曲率和出口连续的 Euler 螺线。"""
     angle = abs(float(signed_angle))

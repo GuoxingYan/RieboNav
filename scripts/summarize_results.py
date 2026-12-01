@@ -250,6 +250,9 @@ def main() -> None:
     for directory, report in routes:
         route = directory.name
         image = directory / "trajectory_topdown.png"
+        tags = report.get("tags", [])
+        tags_html = ("<p>轨迹标签：" + "、".join(esc(tag) for tag in tags) + "</p>"
+                     if tags else "<p>轨迹标签：未记录</p>")
         keyframes = sorted(directory.glob("rgb_*.png"))
         thumbs = "".join(
             f'<img class="thumb" loading="lazy" src="{data_uri(p)}" alt="{esc(route)} {esc(p.name)}">'
@@ -281,6 +284,7 @@ def main() -> None:
               <p>运行岛 <b>{report.get('route_island', '-')}</b></p>
               <p>目标误差 <b>{report.get('goal_error_m', 0):.3f} m</b></p>
               <p>轨迹缓冲区 <b>{buffer_status}</b></p>
+              {tags_html}
               {f'<a class="video" href="{video_link}">打开导航 RGB 视频</a>' if video_link else ''}
               {mcap_link}
               <a class="video" href="{html.escape((directory / 'navigation_poses.json').relative_to(args.output.parent).as_posix())}">打开逐帧位姿 JSON</a>

@@ -17,6 +17,14 @@ python scripts/prepare_scene.py --out data/scene_fullres
 bash scripts/run_validation.sh --config configs/ackermann-50.yaml \
   --scene-dir data/scene_fullres --bake-only --output outputs/ackermann-50
 
+# 导出 NavMesh 到 Blender 编辑，再从编辑后的碰撞网格烘焙新 NavMesh
+python scripts/convert_navmesh.py export data/scene_fullres/wanda.navmesh \
+  data/scene_fullres/wanda_navmesh.obj
+python scripts/convert_navmesh.py bake data/scene_fullres/wanda_navmesh_edited.obj \
+  data/scene_fullres/wanda_edited.navmesh \
+  --stage-config data/scene_fullres/wanda.stage_config.json \
+  --config configs/ackermann-50.yaml
+
 # 阿克曼底盘生成 50 条 MCAP，并在成功后生成汇总 HTML
 bash scripts/run_batch_50.sh configs/ackermann-50.yaml \
   outputs/ackermann-50 data/scene_fullres
@@ -72,6 +80,19 @@ bash scripts/run_validation.sh --config configs/examples/avoidance-demo.yaml --s
 ```bash
 /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python scripts/summarize_results.py \
   --results outputs/ackermann-50 --output outputs/ackermann-50/summary.html
+```
+
+### NavMesh 与 Blender 网格互转
+
+`scripts/convert_navmesh.py` 是独立的 NavMesh/网格转换入口。`export` 使用 Habitat-Sim 的 `PathFinder.build_navmesh_vertices()` 导出每个连通岛为 OBJ 对象；导出保留 Habitat Y-up 世界坐标，导入 Blender 后不要再做轴向旋转。OBJ 是默认格式；可用 `--format ply` 导出 PLY，但需要在 Habitat-GS 环境安装 `trimesh`。
+
+编辑并导出碰撞 mesh 后，用 `bake` 重新烘焙 NavMesh。需指定现有 stage config 和项目配置 YAML；脚本会在临时目录中生成 stage config 副本，将 render/collision asset 指向编辑后的 mesh，烘焙参数沿用 `src/pipeline.py` 的设置规则。输出 NavMesh 必须与输入网格路径不同，建议写为新文件；验证无误后再手动替换场景 NavMesh。编辑 mesh 仅用于碰撞烘焙时，不要求保留材质或颜色。
+
+```bash
+python scripts/convert_navmesh.py export <scene>/wanda.navmesh <scene>/wanda_navmesh.obj
+python scripts/convert_navmesh.py bake <scene>/wanda_navmesh_edited.obj \
+  <scene>/wanda_edited.navmesh --stage-config <scene>/wanda.stage_config.json \
+  --config configs/default.yaml
 ```
 
 ### Shell 脚本说明

@@ -3,7 +3,8 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from src.cli import effective_config_text, is_route_complete, required_route_outputs
+from src.cli import (effective_config_text, is_route_complete, required_route_outputs,
+                     navmesh_cache_matches)
 from src.output_manifest import build_route_manifest, config_digest, write_batch_manifest, write_json_atomic
 
 
@@ -140,6 +141,38 @@ class BatchResumeTest(unittest.TestCase):
             (root / "validation.json").touch()
             report = {"config": config, "rgb_frames": 0}
             self.assertFalse(is_route_complete(root, report, config))
+
+    def test_topdown_and_tags_are_required_when_topdown_enabled(self):
+        """路线启用俯视图时，缺图或缺 tags 的旧结果不能续跑跳过。"""
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            route = Path(directory)
+            config = {"output": {"validation_json": True, "video": False,
+                                 "poses_json": False, "mcap": False,
+                                 "trajectory_topdown": True}}
+            report = {"tags": ["straight_forward"], "config": config}
+            (route / "validation.json").write_text(json.dumps(report), encoding="utf-8")
+            self.assertFalse(is_route_complete(route, report, config))
+            (route / "trajectory_topdown.png").write_bytes(b"png")
+            (route / "trajectory_tags.json").write_text(
+                json.dumps(["straight_forward"]), encoding="utf-8")
+            self.assertTrue(is_route_complete(route, report, config))
+            self.assertFalse(is_route_complete(route, {"config": config}, config))
+
+    def test_navmesh_cache_requires_matching_bake_settings(self):
+        """NavMesh 缓存必须与当前 agent 几何参数一致。"""
+        complete = {
+            "cell_size_m": 0.05, "cell_height_m": 0.05,
+            "agent_width_m": 1.0, "agent_height_m": 0.8,
+            "agent_radius_m": 0.5, "obstacle_clearance_m": 0.0,
+            "max_climb_m": 0.2, "max_slope_deg": 35.0,
+            "edge_max_error_m": 0.0,
+        }
+        self.assertTrue(navmesh_cache_matches(
+            complete, complete))
+        self.assertFalse(navmesh_cache_matches(
+            {**complete, "agent_width_m": 0.4, "agent_height_m": 1.5},
+            complete))
 
 
 if __name__ == "__main__":

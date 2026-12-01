@@ -6,11 +6,12 @@ from unittest.mock import patch
 import numpy as np
 
 from src.motion_primitives import (ACTION_TYPES, assign_batch_actions,
+                                   rich_action_fallbacks,
                                    classify_trajectory_tags, generate_curve_action,
                                    smooth_clothoid_polyline, time_parameterize_path)
 from src.planning import (_build_operation_frames, _maximum_discrete_curvature,
                           _connect_segments, _merge_forward_operations,
-                          _path_endpoint_tangent, _path_length,
+                          _path_endpoint_tangent, _path_length, rich_action_scales,
                           _try_tangent_connector)
 
 
@@ -31,6 +32,22 @@ class MotionPrimitivesTest(unittest.TestCase):
         def is_navigable(self, point, margin):
             """允许测试候选连接经过的所有点。"""
             return True
+
+    def test_rich_action_scales_never_reduce_turn_radius_below_minimum(self):
+        """rich 模板缩放不得把阿克曼曲线半径降到车辆最小转弯半径以下。"""
+        scales = rich_action_scales({"minimum_turn_radius_m": 0.4,
+                                     "actions": {"curve_radius_m": 1.2}})
+        self.assertTrue(all(1.2 * scale >= 0.4 for scale in scales))
+        self.assertAlmostEqual(scales[-1], 1.0 / 3.0)
+
+    def test_rich_action_fallbacks_keep_curved_motion_and_remove_dead_end(self):
+        """场景缺少盲端时，fallback 保留原定曲线动作并尝试可行 rich 曲线。"""
+        alternatives = rich_action_fallbacks(["tangent_curve", "dead_end_reverse"])
+        self.assertTrue(alternatives)
+        self.assertTrue(all("dead_end_reverse" not in plan for plan in alternatives))
+        self.assertTrue(all(set(plan) & {"s_curve", "tangent_curve", "arc_u_turn"}
+                            for plan in alternatives))
+        self.assertNotIn(["tangent_curve", "dead_end_reverse"], alternatives)
 
     def test_batch_schedule_is_reproducible_and_balanced(self):
         """验证默认批次约七成复合样本且专题动作类别均衡。"""

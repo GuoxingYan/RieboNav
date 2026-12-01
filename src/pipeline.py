@@ -165,6 +165,8 @@ def run_one(args, config, render_sim=None):
             for index in range(1, len(frames)))),
     }
     report["tags"] = trajectory_tags
+    (output_dir / "trajectory_tags.json").write_text(
+        json.dumps(trajectory_tags, ensure_ascii=False, indent=2), encoding="utf-8")
     report["camera_trajectory_prior"] = {
         "enabled": camera_prior is not None,
         "source_file": camera_prior["source_file"] if camera_prior else None,
@@ -229,7 +231,8 @@ def run_one(args, config, render_sim=None):
             depth_sensor.resolution = [camera["height"], camera["width"]]
             depth_sensor.hfov = camera["hfov_deg"]
             depth_sensor.position = mn.Vector3(0, config["motion"]["camera_height_m"], 0)
-            depth_sensor.near, depth_sensor.far = camera["near_m"], camera["far_m"]
+            depth_sensor.near = camera["near_m"]
+            depth_sensor.far = camera.get("depth_far_m", camera["far_m"])
             sensors.append(depth_sensor)
         agent = hs.agent.AgentConfiguration(); agent.sensor_specifications = sensors
         render_times, image_stds, frame_records = [], [], []

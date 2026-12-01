@@ -1,0 +1,59 @@
+# 智寓场景 50 条阿克曼数据配置，资产坐标已由通用准备流程转为 Habitat Y-up。
+scene:
+  directory: data/zhiyu
+  bake_navmesh: true
+navmesh:
+  cell_size_m: 0.05
+  cell_height_m: 0.05
+  agent_width_m: 1.0
+  obstacle_clearance_m: 0.0
+  agent_height_m: 0.8
+  max_climb_m: 0.2
+  max_slope_deg: 35.0
+  edge_max_error_m: 0.0
+navigation:
+  seed: 17
+  use_camera_trajectory_prior: true
+  camera_trajectory_file: data/zhiyu/cameras.json
+  camera_trajectory_buffer_m: 10.0
+  prefer_camera_trajectory_endpoints: true
+  use_camera_trajectory_density_filter: true
+  camera_trajectory_density_min_points: 20
+  camera_trajectory_density_min_points_per_100m2: 0.5
+  min_route_length_m: 15.0
+  max_route_length_m: 100.0
+  sample_attempts: 150
+  island_index: null
+  min_island_area_m2: 10.0
+  start: null
+  goal: null
+motion:
+  generation_profile: rich
+  model: ackermann
+  minimum_turn_radius_m: 0.4
+  max_lateral_acceleration_mps2: 1.0
+  curve_sample_spacing_m: 0.05
+  min_generated_route_length_m: 15.0
+  max_generated_route_length_m: 100.0
+  linear_speed_mps: 2.0
+  angular_speed_radps: 1.2
+  max_acceleration_mps2: 1.0
+  max_deceleration_mps2: 1.5
+  fps: 10
+  camera_height_m: 1.0
+  actions: {curve_radius_m: 1.2, s_curve_angle_deg: 55.0, tangent_curve_angle_deg: 70.0, dead_end_min_length_m: 8.0, dead_end_max_length_m: 20.0, dead_end_probe_spacing_m: 0.5, dead_end_pause_s: 0.5, tangent_connector_probability: 0.35, route_extension_attempts: 40}
+avoidance: {enabled: false, placement_fraction: 0.5, obstacle_radius_m: 0.35, obstacle_height_m: 1.0, trigger_distance_m: 2.0, safety_margin_m: 0.25, grid_resolution_m: 0.15, corridor_width_m: 4.0, max_search_cells: 250000, force: false}
+camera:
+  width: 640
+  height: 360
+  hfov_deg: 69.0
+  near_m: 0.05
+  far_m: 2000.0
+  depth_far_m: 600.0
+  depth_preview: {enabled: false}
+  mcap:
+    rgb: {encoding: h264, quality: 90, crf: 23, preset: fast, keyframe_interval: 30}
+    depth: {encoding: 16UC1, scale_m: 0.01}
+output: {mcap: true, video: true, poses_json: true, trajectory_topdown: true, mesh_navmesh_overlay: false, gaussian_navmesh_overlay: false, camera_trajectory_density_comparison: false, rgb_keyframes: true, depth_keyframes: true, topdown_max_points: 2000000}
+generation: {trajectory_count: 50, composition_mode: mixed, composite_fraction: 0.7, action_attempts_per_scale: 100}
+visualization: {image_width_px: 1600, image_height_px: 1200, dpi: 120, topdown_pixel_size_m: 0.06, topdown_smoothing_px: 1, navmesh_alpha: 0.32, navmesh_color: '#2b9d57', mesh_overlay_alpha: 0.28, gaussian_overlay_alpha: 0.42, trajectory_color: '#d62728', trajectory_linewidth: 1.7}

@@ -12,9 +12,8 @@ if [[ ! -f "$CONFIG" ]]; then
   printf '配置文件不存在: %s\n' "$CONFIG" >&2
   exit 2
 fi
-if [[ ! -f "$SCENE/wanda.stage_config.json" || ! -f "$SCENE/wanda.navmesh" ]]; then
-  printf '场景目录缺少 wanda.stage_config.json 或 wanda.navmesh: %s\n' "$SCENE" >&2
-  printf '请先准备场景并生成/放置 NavMesh。\n' >&2
+if [[ ! -f "$SCENE/wanda.stage_config.json" ]]; then
+  printf '场景目录缺少 wanda.stage_config.json: %s\n' "$SCENE" >&2
   exit 2
 fi
 if [[ ! -x "$PYTHON" ]]; then
@@ -22,7 +21,13 @@ if [[ ! -x "$PYTHON" ]]; then
   exit 2
 fi
 
+if [[ ! -f "$SCENE/wanda.navmesh" || ! -f "$SCENE/wanda.navmesh.settings.json" ]]; then
+  printf 'NavMesh 不存在或缺少烘焙参数记录，由批次入口按当前配置生成。\n'
+  SKIP_BAKE=""
+else
+  SKIP_BAKE="--skip-bake"
+fi
 bash "$PROJECT_ROOT/scripts/run_validation.sh" --config "$CONFIG" \
-  --scene-dir "$SCENE" --skip-bake --count 50 --output "$OUTPUT"
+  --scene-dir "$SCENE" ${SKIP_BAKE:+$SKIP_BAKE} --count 50 --output "$OUTPUT"
 "$PYTHON" "$PROJECT_ROOT/scripts/summarize_results.py" \
   --results "$OUTPUT" --output "$OUTPUT/summary.html"
