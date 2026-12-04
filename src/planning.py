@@ -54,6 +54,27 @@ def load_config(path):
         assert avoidance.get("grid_resolution_m", 0) > 0
         assert avoidance.get("max_search_cells", 0) > 0
         assert 0 < avoidance.get("placement_fraction", 0.5) < 1
+    scenarios = config.get("navigation_scenarios", {})
+    if scenarios.get("enabled", False):
+        assert scenarios.get("mode", "weighted_random") in ("fixed", "weighted_random")
+        if scenarios.get("mode") == "fixed":
+            from src.navigation_scenarios import SCENARIO_TAGS
+            assert scenarios.get("fixed_type") in SCENARIO_TAGS
+        weights = scenarios.get("weights", {})
+        assert not weights or (all(float(value) >= 0 for value in weights.values())
+                               and any(float(value) > 0 for value in weights.values()))
+        assert scenarios.get("proxy_radius_m", 0) > 0
+        assert scenarios.get("proxy_height_m", 0) > 0.4
+        assert scenarios.get("trigger_distance_m", -1) >= 0
+        assert scenarios.get("safety_margin_m", -1) >= 0
+        assert scenarios.get("grid_resolution_m", 0) > 0
+        assert scenarios.get("max_search_cells", 0) > 0
+        assert scenarios.get("edge_distance_m", 0) > 0
+        assert scenarios.get("edge_sample_spacing_m", 0) > 0
+    if nav.get("use_camera_trajectory_prior", False):
+        assert nav.get("camera_trajectory_buffer_m", 0) > 0
+        assert nav.get("camera_anchor_snap_distance_m", 0) > 0
+        assert nav.get("camera_anchor_height_m", 0) >= 0
     assert nav["sample_attempts"] > 0
     topdown_max_points = config["output"].get("topdown_max_points")
     assert topdown_max_points is None or topdown_max_points > 0
@@ -110,7 +131,11 @@ def load_camera_trajectory(config):
     path = path.resolve()
     stat = path.stat()
     # 将文件大小和修改时间纳入缓存键，避免用户替换 cameras.json 后继续使用旧轨迹。
-    return _load_camera_trajectory_file(str(path), stat.st_size, stat.st_mtime_ns)
+    prior = _load_camera_trajectory_file(str(path), stat.st_size, stat.st_mtime_ns)
+    prior["sampling_height_m"] = float(nav.get("camera_anchor_height_m", 0.45))
+    prior["anchor_snap_distance_m"] = float(nav.get(
+        "camera_anchor_snap_distance_m", 0.25))
+    return prior
 
 
 @lru_cache(maxsize=4)
@@ -149,11 +174,62 @@ def _load_camera_trajectory_file(path_string, file_size, file_mtime_ns):
             capture_segments.append(segment)
     if not capture_segments:
         capture_segments = [ordered_habitat]
-    return {"positions": habitat, "ordered_positions": ordered_habitat,
+    return {"positions": ordered_habitat, "ordered_positions": ordered_habitat,
             "capture_segments": capture_segments,
             "tree": cKDTree(habitat[:, [0, 2]]),
             "source_file": str(path.resolve()), "source_count": len(cameras),
             "unique_count": len(habitat)}
+
+
+def choose_weighted_camera_candidate(candidates, rng):
+    """从保留重复位置的采集轨迹候选中按采集频次加权抽取一点。"""
+    candidates = np.asarray(candidates, dtype=np.float64)
+    unique, inverse, counts = np.unique(np.round(candidates[:, [0, 2]], decimals=3), axis=0,
+                                        return_inverse=True, return_counts=True)
+    y_values = np.asarray([np.median(candidates[inverse == index, 1])
+                           for index in range(len(unique))], dtype=np.float64)
+    unique_candidates = np.column_stack((unique[:, 0], y_values, unique[:, 1]))
+    unique_weights = counts.astype(np.float64)
+    unique_weights /= unique_weights.sum()
+    return unique_candidates[int(rng.choice(len(unique), p=unique_weights))]
+
+
+def append_capture_goal(pathfinder, points, config, seed):
+    """以采集轨迹点作为丰富轨迹终点，并用 NavMesh 最短连接补齐末段。"""
+    camera_prior = load_camera_trajectory(config)
+    nav = config["navigation"]
+    if camera_prior is None or not nav.get("prefer_camera_trajectory_endpoints", True):
+        return np.asarray(points, dtype=np.float32), np.empty((0, 3), dtype=np.float32)
+    navmesh_path = resolve_path(config["scene"]["directory"]) / "wanda.navmesh"
+    candidates, islands = _snapped_camera_candidates(
+        pathfinder, camera_prior, navmesh_path,
+        max(float(nav.get("camera_trajectory_buffer_m", 5.0)), 1.0))
+    route = np.asarray(points, dtype=np.float32)
+    island = int(pathfinder.get_island(route[-1]))
+    same_island = candidates[islands == island]
+    if not len(same_island):
+        raise RuntimeError("丰富轨迹终点所在 NavMesh 岛没有采集轨迹点")
+    distances = np.linalg.norm(same_island[:, [0, 2]] - route[-1, [0, 2]], axis=1)
+    order = np.argsort(distances)
+    rng = np.random.default_rng(int(seed) ^ 0xA11CE)
+    selected = None
+    for index in order[:min(len(order), 80)]:
+        goal = same_island[index]
+        connector = hs.ShortestPath()
+        connector.requested_start = route[-1]
+        connector.requested_end = goal
+        if (pathfinder.find_path(connector)
+                and route_within_camera_buffer(
+                    connector.points, camera_prior,
+                    float(nav.get("camera_trajectory_buffer_m", 5.0)))):
+            selected = (goal, connector)
+            break
+    if selected is None:
+        raise RuntimeError("无法将丰富轨迹连接到 5 m 采集轨迹缓冲内的采集点终点")
+    goal, connector = selected
+    connector_points = np.asarray(connector.points, dtype=np.float32)
+    combined = np.vstack([route, connector_points[1:]])
+    return combined.astype(np.float32), connector_points
 
 
 def route_within_camera_buffer(points, camera_prior, buffer_m, sample_spacing_m=0.5):
@@ -173,6 +249,23 @@ def route_within_camera_buffer(points, camera_prior, buffer_m, sample_spacing_m=
     return bool(np.all(distances <= buffer_m + 1e-6))
 
 
+def max_camera_trajectory_distance(points, camera_prior, sample_spacing_m=0.5):
+    """返回整条路径采样点到最近采集轨迹的最大水平距离。"""
+    if camera_prior is None:
+        return 0.0
+    points = np.asarray(points, dtype=np.float64)
+    samples = []
+    for start, end in zip(points[:-1], points[1:]):
+        length = float(np.linalg.norm(end[[0, 2]] - start[[0, 2]]))
+        count = max(1, int(np.ceil(length / sample_spacing_m)))
+        samples.append(np.linspace(start, end, count + 1))
+    if len(points) == 1:
+        samples = [points]
+    query = np.concatenate(samples, axis=0)[:, [0, 2]]
+    distances, _ = camera_prior["tree"].query(query, k=1)
+    return float(np.max(distances))
+
+
 def _snapped_camera_candidates(pathfinder, camera_prior, navmesh_path, snap_limit):
     """缓存相机轨迹吸附结果；NavMesh 或先验文件变化时自动换缓存键。"""
     nav_path = Path(navmesh_path).resolve()
@@ -180,22 +273,28 @@ def _snapped_camera_candidates(pathfinder, camera_prior, navmesh_path, snap_limi
     nav_stat, camera_stat = nav_path.stat(), camera_path.stat()
     key = (str(nav_path), nav_stat.st_size, nav_stat.st_mtime_ns,
            str(camera_path), camera_stat.st_size, camera_stat.st_mtime_ns,
-           round(float(snap_limit), 6))
+           round(float(snap_limit), 6),
+           round(float(camera_prior.get("sampling_height_m", 0.0)), 6),
+           round(float(camera_prior.get("anchor_snap_distance_m", 0.25)), 6))
     cached = _SNAPPED_CANDIDATE_CACHE.get(key)
     if cached is not None:
         return cached[0].copy(), cached[1].copy()
 
     points = []
     for position in camera_prior["positions"]:
-        point = np.asarray(pathfinder.snap_point(position.astype(np.float32)), dtype=np.float64)
+        ground = np.asarray(pathfinder.snap_point(position.astype(np.float32)), dtype=np.float64)
+        point = np.asarray([position[0], ground[1], position[2]], dtype=np.float64)
         if (np.isfinite(point).all()
-                and np.linalg.norm(point[[0, 2]] - position[[0, 2]]) <= snap_limit
-                and pathfinder.get_island(point) >= 0):
+                and np.linalg.norm(point[[0, 2]] - ground[[0, 2]])
+                <= min(snap_limit, float(camera_prior.get("anchor_snap_distance_m", 0.25)))
+                and pathfinder.get_island(point.astype(np.float32)) >= 0
+                and pathfinder.is_navigable(point.astype(np.float32), 0.15)):
             points.append(point)
     if not points:
         raise RuntimeError("cameras.json 轨迹点无法吸附到 NavMesh；请检查坐标变换/高度或关闭轨迹端点优先")
     points = np.asarray(points)
-    islands = np.asarray([pathfinder.get_island(point) for point in points], dtype=np.int64)
+    islands = np.asarray([pathfinder.get_island(point.astype(np.float32))
+                          for point in points], dtype=np.int64)
     if len(_SNAPPED_CANDIDATE_CACHE) >= 4:
         _SNAPPED_CANDIDATE_CACHE.pop(next(iter(_SNAPPED_CANDIDATE_CACHE)))
     _SNAPPED_CANDIDATE_CACHE[key] = (points, islands)
@@ -275,6 +374,12 @@ def choose_route(pathfinder, config, navmesh_path=None):
             raise RuntimeError("配置的起点和终点不属于同一个 NavMesh 连通岛")
         if density_stats is not None and not bool(density_stats["keep"][pathfinder.get_island(start)]):
             raise RuntimeError("配置的起点/终点位于采集轨迹稀疏而被过滤的连通岛")
+        if prefer_trajectory_endpoints:
+            limit = float(nav.get("camera_anchor_snap_distance_m", 0.25))
+            start_distance = float(camera_prior["tree"].query(np.asarray(start)[[0, 2]])[0])
+            goal_distance = float(camera_prior["tree"].query(np.asarray(goal)[[0, 2]])[0])
+            if max(start_distance, goal_distance) > limit:
+                raise RuntimeError("手动起终点不属于采集轨迹点位置")
         candidates = [(start, goal)]
     else:
         rng = np.random.default_rng(nav["seed"])
@@ -311,11 +416,12 @@ def choose_route(pathfinder, config, navmesh_path=None):
             """逐一生成候选点，找到合适路线后立即停止采样。"""
             for _ in range(nav["sample_attempts"]):
                 if prefer_trajectory_endpoints:
-                    start = trajectory_candidates[int(rng.integers(len(trajectory_candidates)))]
-                    same_island = trajectory_candidates[trajectory_islands == pathfinder.get_island(start)]
+                    start = choose_weighted_camera_candidate(trajectory_candidates, rng)
+                    same_island = trajectory_candidates[trajectory_islands ==
+                                                        pathfinder.get_island(start)]
                     if len(same_island) < 2:
                         continue
-                    goal = same_island[int(rng.integers(len(same_island)))]
+                    goal = choose_weighted_camera_candidate(same_island, rng)
                     yield start, goal
                     continue
                 island, triangles, weights = viable[int(rng.choice(len(viable), p=np.asarray(
@@ -600,9 +706,8 @@ def _sample_dead_end(pathfinder, rng, island, config, camera_prior,
     probe_spacing = float(settings.get("dead_end_probe_spacing_m", 0.5))
     side_clearance = (float(config["navmesh"]["agent_width_m"]) / 2.0
                       + float(config["navmesh"].get("obstacle_clearance_m", 0.0)))
-    start = (np.asarray(anchor_candidates[int(rng.integers(len(anchor_candidates)))],
-                        dtype=np.float64) if anchor_candidates is not None
-             and len(anchor_candidates) else np.asarray(
+    start = (choose_weighted_camera_candidate(anchor_candidates, rng)
+             if anchor_candidates is not None and len(anchor_candidates) else np.asarray(
                  pathfinder.get_random_navigable_point(island_index=island), dtype=np.float64))
     yaw = float(rng.uniform(-math.pi, math.pi))
     direction = np.array([-math.sin(yaw), 0.0, -math.cos(yaw)])
@@ -652,9 +757,8 @@ def _sample_action_segment(pathfinder, action, rng, island, scale,
         return operations, [{"type": action}]
 
     settings = config["motion"].get("actions", {})
-    start = (np.asarray(anchor_candidates[int(rng.integers(len(anchor_candidates)))],
-                        dtype=np.float64) if anchor_candidates is not None
-             and len(anchor_candidates) else np.asarray(
+    start = (choose_weighted_camera_candidate(anchor_candidates, rng)
+             if anchor_candidates is not None and len(anchor_candidates) else np.asarray(
                  pathfinder.get_random_navigable_point(island_index=island), dtype=np.float64))
     yaw = float(rng.uniform(-math.pi, math.pi))
     radius = float(settings.get("curve_radius_m", 4.0)) * scale
@@ -864,7 +968,8 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                 pathfinder, camera_prior, navmesh_path, config)
             islands = [island for island in islands if density_stats["keep"][island]]
         for island in islands:
-            anchor_candidates[island] = camera_points[camera_islands == island]
+            mask = camera_islands == island
+            anchor_candidates[island] = camera_points[mask]
         islands = [island for island in islands
                    if len(anchor_candidates.get(island, [])) > 0]
     if nav.get("island_index") is not None:

@@ -6,7 +6,8 @@ from scipy.spatial import cKDTree
 
 from src.planning import (_SNAPPED_CANDIDATE_CACHE, _snapped_camera_candidates,
                                 _load_camera_trajectory_file, classify_camera_trajectory_islands,
-                                route_within_camera_buffer)
+                                route_within_camera_buffer,
+                                choose_weighted_camera_candidate)
 
 
 class CameraTrajectoryPriorTest(unittest.TestCase):
@@ -26,6 +27,22 @@ class CameraTrajectoryPriorTest(unittest.TestCase):
         points = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 100.0]])
         self.assertTrue(route_within_camera_buffer(points, None, 1.0))
 
+    def test_dense_capture_points_receive_higher_sampling_probability(self):
+        """按采集点密度加权时，高密度点的权重必须更大且归一化。"""
+        candidates = np.array([[0., 0., 0.]] * 9 + [[1., 0., 0.]])
+        rng = np.random.default_rng(23)
+        samples = np.array([choose_weighted_camera_candidate(candidates, rng)[0]
+                            for _ in range(1000)])
+        self.assertGreater(float(np.mean(samples == 0.0)), 0.85)
+
+    def test_weighted_camera_sampler_prefers_dense_positions(self):
+        """按采集点频次抽样时，重复密集位置有更高出现概率。"""
+        candidates = np.array([[0., 0., 0.]] * 9 + [[1., 0., 0.]])
+        rng = np.random.default_rng(7)
+        samples = np.array([choose_weighted_camera_candidate(candidates, rng)[0]
+                            for _ in range(1000)])
+        self.assertGreater(float(np.mean(samples == 0.0)), 0.85)
+
     def test_snapped_candidates_are_cached_by_input_files(self):
         import tempfile
         from pathlib import Path
@@ -40,6 +57,9 @@ class CameraTrajectoryPriorTest(unittest.TestCase):
 
             def get_island(self, position):
                 return 0
+
+            def is_navigable(self, position, max_y_delta):
+                return True
 
         with tempfile.TemporaryDirectory() as directory:
             navmesh = Path(directory) / "wanda.navmesh"
@@ -58,6 +78,63 @@ class CameraTrajectoryPriorTest(unittest.TestCase):
             self.assertEqual(second.calls, 0)
             np.testing.assert_array_equal(points, cached_points)
             np.testing.assert_array_equal(islands, cached_islands)
+
+    def test_snapped_capture_anchor_keeps_captured_xz_and_ground_height(self):
+        """采集轨迹吸附只校准 NavMesh 地面高度，不把端点横向挪离采集点。"""
+        import tempfile
+        from pathlib import Path
+
+        class FakePathfinder:
+            def snap_point(self, position):
+                return np.array([position[0] + 0.01, -2.0, position[2]])
+
+            def get_island(self, position):
+                return 0
+
+            def is_navigable(self, position, max_y_delta):
+                return abs(float(position[1]) + 2.0) <= max_y_delta
+
+        with tempfile.TemporaryDirectory() as directory:
+            navmesh = Path(directory) / "wanda.navmesh"
+            trajectory_file = Path(directory) / "cameras.json"
+            navmesh.write_bytes(b"navmesh")
+            trajectory_file.write_text("[]", encoding="utf-8")
+            prior = {"source_file": str(trajectory_file),
+                     "positions": np.array([[1., 0., 2.]]),
+                     "anchor_snap_distance_m": 0.25,
+                     "sampling_height_m": 0.45}
+            _SNAPPED_CANDIDATE_CACHE.clear()
+            points, islands = _snapped_camera_candidates(
+                FakePathfinder(), prior, navmesh, 5.0)
+        np.testing.assert_allclose(points, [[1., -2., 2.]])
+        np.testing.assert_array_equal(islands, [0])
+
+    def test_snapped_capture_anchor_rejects_horizontal_offsets_over_limit(self):
+        """采集点吸附超过默认轨迹限制时，不能拿偏离 NavMesh 的点作为端点。"""
+        import tempfile
+        from pathlib import Path
+
+        class FarPathfinder:
+            def snap_point(self, position):
+                return np.array([position[0] + 5.1, -2.0, position[2]])
+
+            def get_island(self, position):
+                return 0
+
+            def is_navigable(self, position, max_y_delta):
+                return True
+
+        with tempfile.TemporaryDirectory() as directory:
+            navmesh = Path(directory) / "wanda.navmesh"
+            trajectory_file = Path(directory) / "cameras.json"
+            navmesh.write_bytes(b"navmesh")
+            trajectory_file.write_text("[]", encoding="utf-8")
+            prior = {"source_file": str(trajectory_file),
+                     "positions": np.array([[1., 0., 2.]]),
+                     "anchor_snap_distance_m": 5.0}
+            _SNAPPED_CANDIDATE_CACHE.clear()
+            with self.assertRaisesRegex(RuntimeError, "无法吸附"):
+                _snapped_camera_candidates(FarPathfinder(), prior, navmesh, 5.0)
 
     def test_density_filter_requires_points_and_area_density(self):
         keep, counts, density = classify_camera_trajectory_islands(

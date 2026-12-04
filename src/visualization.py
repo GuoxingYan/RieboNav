@@ -431,7 +431,8 @@ def project_navmesh_world_to_topdown_pixels(triangles, extent, width, height):
     return np.stack([pixel_x, pixel_y], axis=-1)
 
 
-def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island, obstacle=None):
+def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island, obstacle=None,
+                  scenario_obstacles=None):
     """輸出軌跡、彩色 mesh/NavMesh 及 Gaussian/NavMesh 高分辨率頂視圖。"""
     import matplotlib
     matplotlib.use("Agg")
@@ -466,6 +467,13 @@ def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, isl
             ax.add_patch(Circle((center[0], center[2]), obstacle["radius_m"],
                                 facecolor="#e53935", edgecolor="#8b1111", alpha=0.8,
                                 label="臨時障礙物", zorder=6))
+        for item in scenario_obstacles or []:
+            if item.get("triggered"):
+                from matplotlib.patches import Circle
+                center = item["center"]
+                ax.add_patch(Circle((center[0], center[2]), item["radius_m"],
+                                    fill=False, edgecolor="#1769aa", linewidth=2.0,
+                                    linestyle="--", label="场景障碍代理", zorder=6))
         _finish_axis(ax, nav_bounds)
         ax.legend(loc="upper right", framealpha=0.95)
         ax.set_title("NavMesh 全連通區與導航軌跡")
