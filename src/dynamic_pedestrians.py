@@ -56,8 +56,6 @@ def minimum_capsule_clearance(first, second):
         center_distance = np.minimum.reduce([*candidates, interior_distance])
         surface = center_distance - ar[frame, :, None] - br[frame, None, :]
         minimum = min(minimum, float(surface.min()))
-        if minimum < 0:
-            return minimum
     return float(minimum)
 
 

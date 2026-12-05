@@ -158,7 +158,7 @@ Python 源码按你的目录要求直接放在 `src/`，没有额外的 `src/wan
 
 ## 动态行人验证
 
-万达 Habitat-GS 场景中的 SMPL-X 动态行人接入和双人碰撞实验见 [动态行人验证说明](docs/dynamic-pedestrians.md)。仓库提供代理胶囊距离检测与 driver 校验；Habitat-GS、SMPL-X、场景资产及端到端渲染输出均需在本机准备，实验复现记录保留在被忽略的 `.scratch/wanda-gamma/`。
+项目提供 SMPL-X 行人代理胶囊碰撞检查、离线动态避障批量生成与 GaussianAvatar 渲染。入口、外部资产和运行方法见 [动态行人与避障数据生成](docs/dynamic-pedestrian-pipeline.md)；原型验证记录见 [动态行人验证说明](docs/dynamic-pedestrians.md)。场景、人体模型、driver 和渲染产物需在本机准备。
 
 批量结果的 HTML 汇总保存在相应输出目录（例如 `outputs/ackermann-50/summary.html`），属于本地输出，不会随仓库发布。
 

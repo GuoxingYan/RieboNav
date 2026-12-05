@@ -10,13 +10,18 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPERIMENT = ROOT / "outputs"
+sys.path.insert(0, str(ROOT))
+EXPERIMENT = ROOT / "outputs/point-to-point"
+if not (EXPERIMENT / "robot_trajectory.npz").exists() and (ROOT / "outputs/robot_trajectory.npz").exists():
+    EXPERIMENT = ROOT / "outputs"
 
 from src.dynamic_avoidance import _capsule_clearance_series, run_controller
 
 
 def _interpolate_states(states, source_times, query_times):
     """在线性状态分量上把控制轨迹重采样到视频帧率。"""
+    states = np.asarray(states, dtype=np.float64).copy()
+    states[:, 2] = np.unwrap(states[:, 2])
     return np.column_stack([
         np.interp(query_times, source_times, states[:, column])
         for column in range(states.shape[1])
@@ -60,10 +65,11 @@ def _first_completion(states, times, route, collision_station, required_offset,
             "lateral_offset_m": float(lateral[index])}
 
 
-def _collision_metrics(states, times, capsules, pedestrian_fps, robot_radius):
+def _collision_metrics(states, times, capsules, pedestrian_fps, robot_radius,
+                       pedestrian_start_delay=0.0):
     """按完整同步 SMPL-X 代理胶囊序列计算扫掠净距与首次碰撞时刻。"""
     series, first_collision = _capsule_clearance_series(
-        states, times, capsules, pedestrian_fps, 0.0, robot_radius)
+        states, times, capsules, pedestrian_fps, pedestrian_start_delay, robot_radius)
     finite = series[np.isfinite(series)]
     return {"minimum_capsule_clearance_m": float(finite.min()) if len(finite) else math.inf,
             "first_collision_time_s": first_collision,
@@ -135,7 +141,8 @@ def _load_inputs():
     """加载用户指定的原始相撞路线、行人 driver 和 Habitat NavMesh。"""
     navmesh_path = ROOT / "data/scene_fullres/wanda.navmesh"
     trajectory_path = EXPERIMENT / "robot_trajectory.npz"
-    driver_path = EXPERIMENT / "pedestrian.driver.pkl"
+    driver_path = (EXPERIMENT / "pedestrian.driver.pkl" if EXPERIMENT == ROOT / "outputs"
+                   else ROOT / "data/point-to-point/pedestrian.driver.pkl")
     trajectory = np.load(trajectory_path)
     robot = np.column_stack((trajectory["positions"][:, 0],
                              trajectory["positions"][:, 2],
@@ -173,8 +180,13 @@ def _run(args):
     pedestrian_track = np.asarray(driver["transl"], dtype=np.float64)[:, [0, 2]]
     capsules = np.asarray(driver["proxy_capsules"], dtype=np.float32)
     pedestrian_fps = float(driver["fps"])
+    collision_report_path = trajectory_path.parent / "collision_report.json"
+    pedestrian_delay = (float(json.loads(collision_report_path.read_text(encoding="utf-8"))
+                              .get("pedestrian_time_offset_s", 0.0))
+                        if collision_report_path.exists() else 0.0)
     baseline_collision, baseline_clearance = _collision_metrics(
-        baseline_states, baseline_times, capsules, pedestrian_fps, args.robot_radius)
+        baseline_states, baseline_times, capsules, pedestrian_fps, args.robot_radius,
+        pedestrian_delay)
     if not baseline_collision["collision"]:
         raise RuntimeError("指定原始案例未复现基线碰撞，拒绝测试避障成功")
     collision_time = float(baseline_collision["first_collision_time_s"])
@@ -240,7 +252,8 @@ def _run(args):
                     completion_debug.append(completion)
                 continue
             collision, clearances = _collision_metrics(
-                states, candidate_times, capsules, pedestrian_fps, args.robot_radius)
+                states, candidate_times, capsules, pedestrian_fps, args.robot_radius,
+                pedestrian_delay)
             if collision["collision"]:
                 diagnostics["collision"] += 1
                 continue
@@ -298,8 +311,8 @@ def _run(args):
     if video_times[-1] > avoided_times[-1]:
         video_avoided[video_times > avoided_times[-1]] = avoided_states[-1]
     video_pedestrians = np.column_stack((np.interp(video_times,
-        np.arange(len(pedestrian_track)) / pedestrian_fps, pedestrian_track[:, 0]),
-        np.interp(video_times, np.arange(len(pedestrian_track)) / pedestrian_fps,
+        pedestrian_delay + np.arange(len(pedestrian_track)) / pedestrian_fps, pedestrian_track[:, 0]),
+        np.interp(video_times, pedestrian_delay + np.arange(len(pedestrian_track)) / pedestrian_fps,
                   pedestrian_track[:, 1])))
 
     output = EXPERIMENT / "avoidance"
@@ -312,7 +325,7 @@ def _run(args):
         timestamps=video_times)
     baseline_report = {
         **baseline_collision, "robot_frames": len(baseline_states),
-        "pedestrian_start_delay_s": 0.0,
+        "pedestrian_start_delay_s": pedestrian_delay,
         "capsule_min_clearance_m": baseline_collision["minimum_capsule_clearance_m"],
         "capsule_collision_time_s": collision_time,
         "metrics": {"capsule_collision_time_s": collision_time,
@@ -325,7 +338,7 @@ def _run(args):
         "lateral_offset_target_m": lateral_offset,
         "passing_side": "left" if side > 0 else "right",
         "avoidance_earliest_allowed_time_s": earliest,
-        "pedestrian_start_delay_s": 0.0,
+        "pedestrian_start_delay_s": pedestrian_delay,
         "robot_frames": len(video_avoided),
         "minimum_capsule_clearance_m": collision["minimum_capsule_clearance_m"],
         "goal_error_m": float(np.linalg.norm(avoided_states[-1, :2] - goal)),
@@ -349,7 +362,7 @@ def _run(args):
         "start_xyz": shortest.requested_start.__repr__(),
         "goal_xyz": shortest.requested_end.__repr__(),
         "straight_distance_m": float(np.linalg.norm(goal - start)),
-        "pedestrian_start_delay_s": 0.0,
+        "pedestrian_start_delay_s": pedestrian_delay,
         "pedestrian_fps": pedestrian_fps,
         "random_seed": args.seed,
         "avoidance_completion_distance_range_m": [args.minimum_distance,
