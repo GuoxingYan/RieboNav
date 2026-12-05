@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.mcap_output import NavigationMcapWriter
 
-SOURCE = ROOT / "outputs/mcap-50/route_0003/trajectory_route_0003.mcap"
-RESULTS = Path(__file__).resolve().parent / "results"
+DEFAULT_SOURCE = ROOT / "outputs/mcap-50/route_0003/trajectory_route_0003.mcap"
+DEFAULT_RESULTS = ROOT / "outputs/mcap-benchmark"
 
 
 def extract_frames(path):
@@ -65,10 +65,11 @@ def _image_fields(data):
     return frame_id, encoding, data[offset:offset + size], height, width, step
 
 
-def run_case(frames, rgb_encoding, depth_encoding, depth_compression=False):
+def run_case(frames, rgb_encoding, depth_encoding, results_dir,
+             depth_compression=False):
     """写出一个编码组合的 MCAP 并测量编码、文件大小和解码。"""
     suffix = "-d32z" if depth_compression else ""
-    output = RESULTS / f"{rgb_encoding}-{depth_encoding}{suffix}.mcap"
+    output = results_dir / f"{rgb_encoding}-{depth_encoding}{suffix}.mcap"
     height, width = frames[0][1].shape[:2]
     options = {"rgb": {"encoding": rgb_encoding, "fps": 10, "crf": 23, "preset": "fast"},
                "depth": {"encoding": depth_encoding, "scale_m": 0.01},
@@ -136,15 +137,28 @@ def _video_data(data):
 
 def main():
     """执行四种组合，并将可复现指标写入 JSON。"""
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    frames = extract_frames(SOURCE)
-    results = [run_case(frames, rgb, depth)
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE,
+                        help="包含同步 RGB 与 32FC1 深度的输入 MCAP")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_RESULTS,
+                        help="保存编码对照 MCAP 和 benchmark.json 的目录")
+    args = parser.parse_args()
+    source = args.source.expanduser().resolve()
+    results_dir = args.output_dir.expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"找不到输入 MCAP: {source}")
+    results_dir.mkdir(parents=True, exist_ok=True)
+    frames = extract_frames(source)
+    results = [run_case(frames, rgb, depth, results_dir)
                for rgb in ("jpeg", "h264") for depth in ("32FC1", "16UC1")]
-    results.extend(run_case(frames, rgb, "32FC1", depth_compression=True)
+    results.extend(run_case(frames, rgb, "32FC1", results_dir,
+                            depth_compression=True)
                    for rgb in ("jpeg", "h264"))
-    report = {"source": str(SOURCE.relative_to(ROOT)), "frames": len(frames),
+    report = {"source": str(source), "frames": len(frames),
               "input_resolution": list(frames[0][1].shape[:2]), "cases": results}
-    (RESULTS / "benchmark.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (results_dir / "benchmark.json").write_text(
+        json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
 
 

@@ -4,11 +4,16 @@
 
 import argparse
 import csv
+import sys
 from pathlib import Path
 
 import habitat_sim as hs
 import imageio.v2 as imageio
 import magnum as mn
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.planning import load_config, resolve_path, yaw_quaternion
 
@@ -98,8 +103,8 @@ def main():
     """解析预览视频渲染参数并执行渲染。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/fullres-5.yaml")
-    parser.add_argument("--trajectory", default=".scratch/rich-motion-preview/output/trajectory.csv")
-    parser.add_argument("--output", default=".scratch/rich-motion-preview/output/navigation_rgb_preview.mp4")
+    parser.add_argument("--trajectory", default="outputs/rich-motion-preview/trajectory.csv")
+    parser.add_argument("--output", default="outputs/rich-motion-preview/navigation_rgb_preview.mp4")
     args = parser.parse_args()
     render_video(args.config, args.trajectory, args.output)
 

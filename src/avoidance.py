@@ -4,7 +4,6 @@ import math
 from functools import lru_cache
 
 import numpy as np
-import habitat_sim as hs
 from PIL import Image, ImageDraw
 
 
@@ -24,7 +23,9 @@ def _astar(pathfinder, start, goal, obstacle_center, blocked_radius, resolution,
     origin = bounds[0, [0, 2]]
     shape = np.ceil((bounds[1, [0, 2]] - origin) / resolution).astype(int) + 1
     start_cell, goal_cell = _cell(start, origin, resolution), _cell(goal, origin, resolution)
-    obstacle_xz = np.asarray(obstacle_center)[[0, 2]]
+    obstacle_values = np.asarray(obstacle_center, dtype=np.float64).reshape(-1, 4)
+    obstacle_xz = obstacle_values[:, [0, 2]]
+    obstacle_radii = obstacle_values[:, 3]
     corridor = np.asarray(corridor_points, dtype=np.float64)[:, [0, 2]]
     neighbors = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
@@ -43,7 +44,8 @@ def _astar(pathfinder, start, goal, obstacle_center, blocked_radius, resolution,
                 point[[0, 2]] - (first + fraction * delta))))
         if nearest_route_distance > corridor_width:
             return False
-        if np.linalg.norm(point[[0, 2]] - obstacle_xz) <= blocked_radius:
+        if np.any(np.linalg.norm(point[[0, 2]] - obstacle_xz, axis=1)
+                  <= blocked_radius + obstacle_radii):
             return False
         snapped = np.asarray(pathfinder.snap_point(point.astype(np.float32)), dtype=np.float64)
         return (np.linalg.norm(snapped[[0, 2]] - point[[0, 2]]) <= resolution * 1.5
@@ -150,17 +152,18 @@ def plan_around_synthetic_obstacle(pathfinder, original_points, config):
                   "placement_fraction": float(settings.get("placement_fraction", 0.5))}
     if not triggered:
         return points.astype(np.float32), descriptor
-    safe_radius = radius + float(config["navmesh"]["agent_width_m"]) / 2.0 + float(
+    safe_radius = float(config["navmesh"]["agent_width_m"]) / 2.0 + float(
         settings.get("safety_margin_m", 0.2))
     # 栅格 A* 允许对角移动；加入半个单元对角线裕量，防止线段穿过被占用圆盘的角落。
-    route = _astar(pathfinder, points[0], points[-1], center,
+    route = _astar(pathfinder, points[0], points[-1],
+                   [list(center) + [radius]],
                    safe_radius + float(settings["grid_resolution_m"]) * math.sqrt(2.0),
                    float(settings["grid_resolution_m"]),
                    int(settings["max_search_cells"]), points,
                    float(settings.get("corridor_width_m", 4.0)))
     if route is None:
         raise RuntimeError("临时障碍物附近没有找到满足净距的 NavMesh 绕行路线")
-    descriptor["planning_clearance_radius_m"] = safe_radius
+    descriptor["planning_clearance_radius_m"] = radius + safe_radius
     descriptor["detour_waypoints"] = len(route)
     return route, descriptor
 
@@ -214,9 +217,61 @@ def add_render_obstacle(sim, obstacle):
     return obj, temporary_mesh.name
 
 
+def add_render_navigation_obstacles(sim, obstacles, config=None):
+    """向 Habitat 添加场景 GLB/OBJ 障碍外观，并按 Y-up 尺寸缩放和落地。"""
+    from pathlib import Path
+    import habitat_sim
+
+    from src.navigation_scenarios import (glb_vertical_bounds, obj_vertical_bounds,
+                                          scaled_asset_transform)
+
+    objects = []
+    if not obstacles:
+        return objects
+    manager = sim.get_object_template_manager()
+    rigid_manager = sim.get_rigid_object_manager()
+    for index, obstacle in enumerate(obstacles):
+        asset = obstacle.get("asset_path")
+        if not asset or not Path(asset).is_file():
+            raise FileNotFoundError(f"导航障碍 GLB 不存在: {asset}")
+        path = Path(asset)
+        scenario_config = (config or {}).get("navigation_scenarios", {})
+        units = float(scenario_config.get("asset_units_to_meters", 1.0))
+        if path.suffix.lower() == ".obj":
+            bounds, _, _ = obj_vertical_bounds(path.read_text(encoding="utf-8", errors="replace"),
+                                               units)
+            transform = obstacle.get("asset_transform") or {
+                "scale": 1.0, "translation_y": -bounds[0],
+                "height_m": bounds[1] - bounds[0]}
+        elif path.suffix.lower() == ".glb":
+            bounds = glb_vertical_bounds(path.read_bytes())
+            units = 1.0
+            transform = scaled_asset_transform(*bounds, 0.41)
+        else:
+            raise ValueError(f"不支持的障碍物资产格式: {path.suffix}")
+        template = habitat_sim.attributes.ObjectAttributes()
+        template.handle = f"navigation_obstacle_{index}_{path.stem}"
+        template.render_asset_handle = str(path)
+        template.collision_asset_handle = ""
+        template.scale = np.full(3, transform["scale"], dtype=np.float32)
+        template.is_collidable = False
+        template.is_visibile = True
+        template_id = manager.register_template(template)
+        obj = rigid_manager.add_object_by_template_id(template_id)
+        center = np.asarray(obstacle["center"], dtype=np.float32)
+        center[1] += transform["translation_y"]
+        obj.translation = center
+        obj.motion_type = habitat_sim.physics.MotionType.KINEMATIC
+        transform["units_to_meters"] = units
+        obstacle["asset_transform"] = transform
+        obstacle["asset_height_bounds_m"] = list(bounds)
+        objects.append(obj)
+    return objects
+
+
 def composite_obstacle_rgb(rgb, obstacle, camera_position, yaw, camera_config):
     """将临时圆柱按当前 D435 针孔位姿投影到 Gaussian RGB 帧。"""
-    if not obstacle or not obstacle.get("triggered"):
+    if not obstacle or not obstacle.get("active", obstacle.get("triggered")):
         return rgb
     image = Image.fromarray(np.asarray(rgb, dtype=np.uint8).copy())
     draw = ImageDraw.Draw(image)
@@ -239,6 +294,10 @@ def composite_obstacle_rgb(rgb, obstacle, camera_position, yaw, camera_config):
         return (int(round(px)), int(round(py))), depth
 
     radius, obstacle_height = float(obstacle["radius_m"]), float(obstacle["height_m"])
+    asset_transform = obstacle.get("asset_transform")
+    if asset_transform:
+        radius = max(radius, 0.15 * float(asset_transform["scale"]))
+        obstacle_height = float(asset_transform["height_m"])
     camera_to_center = camera[[0, 2]] - center[[0, 2]]
     if float(np.linalg.norm(camera_to_center)) < radius * 0.25:
         camera_to_center = np.array([1.0, 0.0])

@@ -12,17 +12,23 @@ from PIL import Image
 
 from src.planning import (camera_trajectory_island_stats, choose_route, load_camera_trajectory,
                        navmesh_agent_radius,
-                       build_motion, build_rich_motion, quaternion_xyzw, resolve_path, route_within_camera_buffer,
+                       append_capture_goal, build_motion, build_rich_motion,
+                       max_camera_trajectory_distance, quaternion_xyzw, resolve_path,
+                       route_within_camera_buffer,
                        yaw_quaternion)
 from src.visualization import (topdown_plots, save_gaussian_navmesh_overlay,
                             save_camera_density_comparison,
                             project_navmesh_world_to_topdown_pixels,
                             render_ground_sliced_gaussian_topdown)
-from src.avoidance import (add_render_obstacle, composite_obstacle_rgb,
+from src.avoidance import (add_render_obstacle, add_render_navigation_obstacles,
+                        composite_obstacle_rgb,
                         plan_around_synthetic_obstacle)
 from src.mcap_output import NavigationMcapWriter, mcap_camera_options, sanitize_depth
 from src.output_manifest import build_route_manifest, write_json_atomic
 from src.motion_primitives import classify_trajectory_tags
+from src.navigation_scenarios import (SCENARIO_TAGS, choose_scenario,
+                                       merge_scenario_tag, plan_around_obstacles, plan_edge_follow,
+                                       scenario_obstacles)
 
 
 def run_one(args, config, render_sim=None):
@@ -66,6 +72,13 @@ def run_one(args, config, render_sim=None):
         batch_size = int(config["generation"].get("batch_size", 1))
         points, island, frames, motion_diagnostics = build_rich_motion(
             pathfinder, config, batch_index, batch_size)
+        points, goal_connector = append_capture_goal(
+            pathfinder, points, config, config["navigation"]["seed"])
+        if len(goal_connector):
+            frames = build_motion(pathfinder, points, config)
+            motion_diagnostics = dict(motion_diagnostics or {})
+            motion_diagnostics["capture_goal_connector_length_m"] = float(
+                np.linalg.norm(np.diff(goal_connector, axis=0), axis=1).sum())
         requested = hs.ShortestPath()
         requested.requested_start = points[0]
         requested.requested_end = points[-1]
@@ -79,9 +92,126 @@ def run_one(args, config, render_sim=None):
         original_points = np.asarray(path.points, dtype=np.float32)
         points, obstacle = plan_around_synthetic_obstacle(pathfinder, original_points, config)
         frames = build_motion(pathfinder, points, config)
+    scenario = None
+    scenario_obstacles_data = []
+    scenario_config = config.get("navigation_scenarios", {})
+    if scenario_config.get("enabled", False):
+        mode = scenario_config.get("mode", "weighted_random")
+        if mode == "fixed":
+            scenario = scenario_config.get("fixed_type")
+            if scenario not in SCENARIO_TAGS:
+                raise ValueError("navigation_scenarios.fixed_type 必须是支持的场景标签")
+        elif mode == "weighted_random":
+            scenario = choose_scenario(scenario_config.get("weights"),
+                                       config["navigation"]["seed"])
+        else:
+            raise ValueError("navigation_scenarios.mode 必须是 fixed 或 weighted_random")
+        scene_seed = int(config["navigation"]["seed"])
+        if scenario == "edge_follow":
+            points = plan_edge_follow(pathfinder, points, config)
+            scenario_obstacles_data = []
+        else:
+            scenario_obstacles_data = scenario_obstacles(
+                scenario, points, config, scene_seed)
+            original_points = np.asarray(points, dtype=np.float32)
+            triggered_scenario_obstacles = [item for item in scenario_obstacles_data
+                                            if item.get("triggered")]
+            clearance_attempts = 0
+            while True:
+                points, scenario_obstacles_data = plan_around_obstacles(
+                    pathfinder, original_points, scenario_obstacles_data, config)
+                frames = build_motion(pathfinder, points, config)
+                insufficient = []
+                actual_positions = np.asarray([frame[0] for frame in frames],
+                                              dtype=np.float64)
+                for item in triggered_scenario_obstacles:
+                    obstacle_xz = np.asarray(item["center"], dtype=np.float64)[[0, 2]]
+                    minimum_distance = float(np.linalg.norm(
+                        actual_positions[:, [0, 2]] - obstacle_xz, axis=1).min())
+                    physical_clearance = (float(item["radius_m"])
+                        + float(config["navmesh"]["agent_width_m"]) / 2.0
+                        + float(scenario_config.get("safety_margin_m", 0.25)))
+                    item["actual_min_center_distance_m"] = minimum_distance
+                    item["required_physical_clearance_m"] = physical_clearance
+                    if minimum_distance < physical_clearance - 0.02:
+                        insufficient.append(item)
+                if not insufficient:
+                    break
+                clearance_attempts += 1
+                maximum_attempts = int(scenario_config.get(
+                    "max_clearance_replans", 5))
+                if clearance_attempts >= maximum_attempts:
+                    closest = min(insufficient, key=lambda item:
+                                  item["actual_min_center_distance_m"]
+                                  - item["required_physical_clearance_m"])
+                    raise RuntimeError(
+                        "rich 轨迹净距闭环重规划达到上限: "
+                        f"actual={closest['actual_min_center_distance_m']:.3f}m, "
+                        f"required={closest['required_physical_clearance_m']:.3f}m")
+                current_margin = float(scenario_config.get(
+                    "trajectory_smoothing_margin_m", 0.0))
+                scenario_config["trajectory_smoothing_margin_m"] = current_margin + 0.5
+            for item in triggered_scenario_obstacles:
+                item["clearance_replan_attempts"] = clearance_attempts
+            if scenario_obstacles_data and any(item.get("triggered")
+                                                for item in scenario_obstacles_data):
+                scenario_path = hs.ShortestPath()
+                scenario_path.requested_start = points[0]
+                scenario_path.requested_end = points[-1]
+                if not pathfinder.find_path(scenario_path):
+                    raise RuntimeError("新增障碍绕行路线的端点之间无法得到 NavMesh 测地距离")
+                path = scenario_path
+        if scenario == "edge_follow" or not scenario_config.get("enabled", False):
+            frames = build_motion(pathfinder, points, config)
+        if any(item.get("triggered") for item in scenario_obstacles_data):
+            scenario_camera_prior = load_camera_trajectory(config)
+            if not route_within_camera_buffer(
+                    points, scenario_camera_prior,
+                    config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
+                raise RuntimeError("障碍物绕行路径离开 cameras.json 采集轨迹缓冲区")
+        if generation_profile == "rich":
+            scenario_length = float(np.linalg.norm(
+                np.diff(np.asarray(points, dtype=np.float64), axis=0), axis=1).sum())
+            minimum = float(config["motion"].get("min_generated_route_length_m", 50.0))
+            maximum = float(config["motion"].get("max_generated_route_length_m", 100.0))
+            if not minimum <= scenario_length <= maximum:
+                raise RuntimeError("障碍场景调整后的 rich 路线长度超出配置范围")
+            motion_diagnostics = dict(motion_diagnostics or {})
+            motion_diagnostics["navigation_scenario_adjusted"] = True
+            motion_diagnostics["scenario_route_length_m"] = scenario_length
+        if scenario is not None:
+            motion_diagnostics = dict(motion_diagnostics or {})
+            motion_diagnostics["motion_events"] = []
+    # NavMesh 内部以脚底地面为路径锚点，导出的轨迹位姿使用机器人本体中心高度。
+    trajectory_height = float(config["navigation"].get("camera_anchor_height_m", 0.0))
+    if trajectory_height:
+        height_offset = np.array([0.0, trajectory_height, 0.0], dtype=np.float32)
+        frames = [(np.asarray(position, dtype=np.float32) + height_offset,
+                   yaw, timestamp) for position, yaw, timestamp in frames]
     trajectory_tags = classify_trajectory_tags(
         frames, (motion_diagnostics or {}).get("motion_events"),
         config["navmesh"].get("elevation_change_threshold_m", 0.15))
+    scenario_tag_applied = scenario == "edge_follow" or any(
+        item.get("triggered") for item in scenario_obstacles_data)
+    trajectory_tags = merge_scenario_tag(trajectory_tags, scenario,
+                                         scenario_tag_applied)
+    if generation_profile == "rich":
+        final_motion_length = float(sum(np.linalg.norm(
+            frames[index][0] - frames[index - 1][0])
+            for index in range(1, len(frames))))
+        minimum = float(config["motion"].get("min_generated_route_length_m", 50.0))
+        maximum = float(config["motion"].get("max_generated_route_length_m", 100.0))
+        if not minimum <= final_motion_length <= maximum:
+            raise RuntimeError("最终场景轨迹重新参数化后不满足 rich 长度约束")
+        motion_diagnostics = dict(motion_diagnostics or {})
+        motion_diagnostics["cumulative_distance_m"] = final_motion_length
+    if scenario is not None:
+        scenario_path = hs.ShortestPath()
+        scenario_path.requested_start = points[0]
+        scenario_path.requested_end = points[-1]
+        if not pathfinder.find_path(scenario_path):
+            raise RuntimeError("场景调整后的路线端点无法计算 NavMesh 距离")
+        path = scenario_path
     if obstacle and obstacle.get("triggered"):
         actual_positions = np.asarray([frame[0] for frame in frames], dtype=np.float64)
         obstacle_xz = np.asarray(obstacle["center"], dtype=np.float64)[[0, 2]]
@@ -95,6 +225,23 @@ def run_one(args, config, render_sim=None):
         obstacle["actual_min_center_distance_m"] = minimum_clearance
         obstacle["actual_clearance_margin_m"] = minimum_clearance - (
             float(obstacle["radius_m"]) + float(nav["agent_width_m"]) / 2.0)
+    for scenario_obstacle in scenario_obstacles_data:
+        if not scenario_obstacle.get("triggered"):
+            continue
+        actual_positions = np.asarray([frame[0] for frame in frames], dtype=np.float64)
+        obstacle_xz = np.asarray(scenario_obstacle["center"], dtype=np.float64)[[0, 2]]
+        minimum_clearance = float(np.linalg.norm(
+            actual_positions[:, [0, 2]] - obstacle_xz, axis=1).min())
+        # 平滑余量只用于 A* 预留空间；最终验收检查代理、本体和配置安全净距。
+        required_clearance = (float(scenario_obstacle["radius_m"])
+            + float(nav["agent_width_m"]) / 2.0
+            + float(scenario_config.get("safety_margin_m", 0.25)))
+        if minimum_clearance < required_clearance - 0.03:
+            raise RuntimeError(
+                "实际轨迹未满足新增场景障碍物净距: "
+                f"actual={minimum_clearance:.3f}m, required={required_clearance:.3f}m, "
+                f"obstacle={scenario_obstacle.get('asset_path')}")
+        scenario_obstacle["actual_min_center_distance_m"] = minimum_clearance
     camera_prior = load_camera_trajectory(config)
     density_report = None
     if camera_prior is not None:
@@ -133,10 +280,15 @@ def run_one(args, config, render_sim=None):
         density_report = {"enabled": False, "reason": "density filter disabled by configuration"}
     camera_buffer_ok = route_within_camera_buffer(
         points, camera_prior, config["navigation"].get("camera_trajectory_buffer_m", 0.0))
+    if scenario is not None and camera_prior is not None and not camera_buffer_ok:
+        raise RuntimeError("最终导航场景轨迹超出采集轨迹缓冲范围")
     if not route_within_camera_buffer(
             np.asarray([frame[0] for frame in frames]), camera_prior,
             config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
         raise RuntimeError("实际 NavMesh 移动轨迹离开 cameras.json 采集轨迹缓冲区")
+    max_capture_distance = max_camera_trajectory_distance(
+        np.asarray([frame[0] for frame in frames], dtype=np.float32)
+        - np.array([0.0, trajectory_height, 0.0], dtype=np.float32), camera_prior)
     if config["output"].get("numpy_trajectory_files", True):
         np.save(output_dir / "path.npy", points)
         np.save(output_dir / "trajectory.npy", np.asarray([frame[0] for frame in frames]))
@@ -154,10 +306,23 @@ def run_one(args, config, render_sim=None):
                   agent_width_m=nav["agent_width_m"], agent_radius_m=effective_agent_radius,
                   obstacle_clearance_m=nav.get("obstacle_clearance_m", 0.0),
                   agent_height_m=nav["agent_height_m"], geodesic_distance_m=float(path.geodesic_distance),
+                  max_camera_trajectory_distance_m=max_capture_distance,
                   planned_path_length_m=float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum()),
-                  navigation_steps=len(frames) - 1, goal_error_m=float(np.linalg.norm(frames[-1][0] - points[-1])),
-                  all_steps_navigable=all(pathfinder.is_navigable(frame[0].astype(np.float32), 0.15) for frame in frames))
+                  navigation_steps=len(frames) - 1, goal_error_m=float(np.linalg.norm(
+                      frames[-1][0] - np.array([0.0, trajectory_height, 0.0],
+                                               dtype=np.float32) - points[-1])),
+                  all_steps_navigable=all(pathfinder.is_navigable(
+                      (frame[0] - np.array([0.0, trajectory_height, 0.0], dtype=np.float32)),
+                      0.15) for frame in frames))
     report["synthetic_obstacle"] = obstacle
+    report["navigation_scenario"] = {
+        "type": scenario,
+        "tag_applied": scenario_tag_applied,
+        "seed": int(config["navigation"]["seed"]),
+        "obstacles": scenario_obstacles_data,
+        "edge_distance_m": float(scenario_config.get("edge_distance_m", 0.6))
+        if scenario == "edge_follow" else None,
+    } if scenario else None
     report["motion_generation"] = motion_diagnostics or {
         "generation_profile": "legacy",
         "cumulative_distance_m": float(sum(
@@ -173,6 +338,7 @@ def run_one(args, config, render_sim=None):
         "source_pose_count": camera_prior["source_count"] if camera_prior else 0,
         "unique_position_count": camera_prior["unique_count"] if camera_prior else 0,
         "buffer_m": float(config["navigation"].get("camera_trajectory_buffer_m", 0.0)),
+        "max_distance_m": max_capture_distance,
         "endpoints_prefer_camera_trajectory": bool(config["navigation"].get(
             "prefer_camera_trajectory_endpoints", False)),
         "route_within_buffer": bool(camera_buffer_ok),
@@ -186,7 +352,8 @@ def run_one(args, config, render_sim=None):
     report["camera_trajectory_density_filter"] = density_report
     if (config["output"].get("trajectory_topdown", True)
             or config["output"].get("mesh_navmesh_overlay", True)):
-        topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island, obstacle)
+        topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island,
+                      obstacle, scenario_obstacles_data)
 
     if config["output"].get("gaussian_navmesh_overlay", False) and not args.bake_only:
         import matplotlib
@@ -221,7 +388,8 @@ def run_one(args, config, render_sim=None):
         simulator_cfg.enable_physics = False; simulator_cfg.load_semantic_mesh = False; simulator_cfg.gpu_device_id = 0
         sensor = hs.CameraSensorSpec(); sensor.uuid = "rgb"; sensor.sensor_type = hs.SensorType.COLOR
         sensor.resolution = [camera["height"], camera["width"]]; sensor.hfov = camera["hfov_deg"]
-        sensor.position = mn.Vector3(0, config["motion"]["camera_height_m"], 0)
+        sensor.position = mn.Vector3(
+            0, config["motion"]["camera_height_m"] - trajectory_height, 0)
         sensor.near, sensor.far = camera["near_m"], camera["far_m"]
         sensors = [sensor]
         if config["output"].get("mcap", False):
@@ -230,7 +398,8 @@ def run_one(args, config, render_sim=None):
             depth_sensor.sensor_type = hs.SensorType.DEPTH
             depth_sensor.resolution = [camera["height"], camera["width"]]
             depth_sensor.hfov = camera["hfov_deg"]
-            depth_sensor.position = mn.Vector3(0, config["motion"]["camera_height_m"], 0)
+            depth_sensor.position = mn.Vector3(
+                0, config["motion"]["camera_height_m"] - trajectory_height, 0)
             depth_sensor.near = camera["near_m"]
             depth_sensor.far = camera.get("depth_far_m", camera["far_m"])
             sensors.append(depth_sensor)
@@ -245,7 +414,12 @@ def run_one(args, config, render_sim=None):
             owns_simulator = False
         try:
             assert sim.pathfinder.load_nav_mesh(str(navmesh_path)); assert hs.cuda_enabled, "CUDA disabled"
+            render_obstacle = None
+            scenario_render_obstacles = []
             render_obstacle = add_render_obstacle(sim, obstacle)
+            scenario_render_obstacles = add_render_navigation_obstacles(
+                sim, [item for item in scenario_obstacles_data if item.get("active", True)],
+                config)
             keyframe_indices = {0, len(frames) // 2, len(frames) - 1}
             if obstacle and obstacle.get("triggered"):
                 distances_to_obstacle = [float(np.linalg.norm(position[[0, 2]]
@@ -282,7 +456,8 @@ def run_one(args, config, render_sim=None):
                     rgb = observations["rgb"][:, :, :3]
                     rgb = composite_obstacle_rgb(
                         rgb, obstacle,
-                        position + np.array([0, config["motion"]["camera_height_m"], 0]),
+                        position + np.array([0,
+                            config["motion"]["camera_height_m"] - trajectory_height, 0]),
                         yaw, camera)
                     render_times.append(time.perf_counter() - render_start)
                     image_stds.append(float(rgb.std()))
@@ -290,7 +465,8 @@ def run_one(args, config, render_sim=None):
                         writer_context.append_data(rgb)
                     if config["output"].get("rgb_keyframes", False) and index in keyframe_indices:
                         Image.fromarray(rgb).save(output_dir / f"rgb_{index:04d}.png")
-                    camera_position = position + np.array([0, config["motion"]["camera_height_m"], 0])
+                    camera_position = position + np.array([0,
+                        config["motion"]["camera_height_m"] - trajectory_height, 0])
                     frame_records.append({"frame_index": index, "timestamp_s": float(timestamp),
                                           "position": [float(x) for x in camera_position],
                                           "xyzw": quaternion_xyzw(state.rotation)})
@@ -324,6 +500,9 @@ def run_one(args, config, render_sim=None):
                     obstacle_object, obstacle_mesh = render_obstacle
                     sim.get_rigid_object_manager().remove_object_by_id(obstacle_object.object_id)
                     Path(obstacle_mesh).unlink(missing_ok=True)
+                for scenario_object in scenario_render_obstacles:
+                    sim.get_rigid_object_manager().remove_object_by_id(
+                        scenario_object.object_id)
         finally:
             if owns_simulator:
                 sim.close()

@@ -223,7 +223,9 @@ def main():
     sensor.sensor_type = hs.SensorType.COLOR
     sensor.resolution = [config['camera']['height'], config['camera']['width']]
     sensor.hfov = config['camera']['hfov_deg']
-    sensor.position = mn.Vector3(0, config['motion']['camera_height_m'], 0)
+    anchor_height = float(config['navigation'].get('camera_anchor_height_m', 0.0))
+    sensor.position = mn.Vector3(
+        0, config['motion']['camera_height_m'] - anchor_height, 0)
     sensor.near = config['camera']['near_m']
     sensor.far = config['camera']['far_m']
     agent = hs.agent.AgentConfiguration()
@@ -234,7 +236,8 @@ def main():
         depth_sensor.sensor_type = hs.SensorType.DEPTH
         depth_sensor.resolution = [config['camera']['height'], config['camera']['width']]
         depth_sensor.hfov = config['camera']['hfov_deg']
-        depth_sensor.position = mn.Vector3(0, config['motion']['camera_height_m'], 0)
+        depth_sensor.position = mn.Vector3(
+            0, config['motion']['camera_height_m'] - anchor_height, 0)
         depth_sensor.near = config['camera']['near_m']
         depth_sensor.far = config['camera'].get('depth_far_m', config['camera']['far_m'])
         sensors.append(depth_sensor)

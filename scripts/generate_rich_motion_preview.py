@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import math
+import sys
 from pathlib import Path
 
 import habitat_sim as hs
@@ -13,13 +14,16 @@ import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
 import numpy as np
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from src.motion_primitives import classify_trajectory_tags
 from src.planning import (build_rich_motion, load_config, load_camera_trajectory,
                           resolve_path, route_within_camera_buffer,
                           yaw_quaternion, quaternion_xyzw)
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _wrapped_angles(values):
@@ -269,7 +273,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/fullres-5.yaml",
                         help="NavMesh 场景配置文件")
-    parser.add_argument("--output", default=".scratch/rich-motion-preview/output",
+    parser.add_argument("--output", default="outputs/rich-motion-preview",
                         help="预览数据的本地输出目录")
     parser.add_argument("--batch-seed", type=int, default=1701,
                         help="批次动作采样随机种子")

@@ -9,6 +9,8 @@ TAG_ORDER = (
     "in_place_rotation_minor", "in_place_rotation_moderate", "in_place_rotation_major",
     "curved_trajectory_minor", "curved_trajectory_moderate", "curved_trajectory_major",
     "straight_forward", "straight_backward", "elevation_change",
+    "obstacle_goal_bypass", "narrow_passage_detour", "edge_follow",
+    "near_obstacle_avoid",
 )
 
 

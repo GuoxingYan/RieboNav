@@ -32,6 +32,10 @@ navigation:
   camera_trajectory_file: data/Wanda Plaza/cameras.json
   # 采集轨迹周围允许导航的平面距离（米）；轨迹缓冲区以 X/Z 平面计算。
   camera_trajectory_buffer_m: 10.0
+  # 采集相机位置吸附到 NavMesh 的最大水平偏差；超限候选不会作为起终点。
+  camera_anchor_snap_distance_m: 0.25
+  # 输出轨迹机器人基准位姿相对 NavMesh 地面的高度（米）。
+  camera_anchor_height_m: 0.45
   # 起点/终点优先从采集相机中心位置投影到 NavMesh 后选取；false 时只用三角面面积加权采样。
   prefer_camera_trajectory_endpoints: true
   # 是否按 cameras.json 在每个 NavMesh 连通岛上的采集密度过滤路线候选；默认开启。
@@ -116,6 +120,39 @@ avoidance:
   max_search_cells: 250000
   # 调试开关：true 时无视触发距离，强制生成一次绕行用于自验证。
   force: false
+
+# 可选的静态障碍导航场景；默认关闭以保持既有批次生成行为。
+navigation_scenarios:
+  enabled: false
+  mode: weighted_random
+  fixed_type: null
+  weights:
+    obstacle_goal_bypass: 1.0
+    narrow_passage_detour: 1.0
+    edge_follow: 1.0
+    near_obstacle_avoid: 1.0
+  asset_directory: data/CloudRoboNavigationObstacles
+  asset_format: obj
+  asset_units_to_meters: 1.0
+  asset_path: null
+  placement_fraction: 0.55
+  goal_obstacle_fraction: 0.85
+  near_obstacle_fraction: 0.45
+  near_obstacle_lateral_offset_m: 0.8
+  placement_jitter_m: 0.1
+  proxy_radius_m: 0.35
+  proxy_height_m: 1.0
+  gate_half_gap_m: 0.25
+  trigger_distance_m: 2.0
+  safety_margin_m: 0.25
+  trajectory_smoothing_margin_m: 0.7
+  grid_resolution_m: 0.15
+  corridor_width_m: 4.0
+  max_search_cells: 250000
+  detour_approach_m: 0.75
+  edge_distance_m: 0.6
+  edge_sample_spacing_m: 0.5
+  max_clearance_replans: 5
 
 camera:
   # D435 RGB 传感器图像宽度（像素）。
