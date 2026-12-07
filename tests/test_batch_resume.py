@@ -6,9 +6,28 @@ from pathlib import Path
 from src.cli import (effective_config_text, is_route_complete, required_route_outputs,
                      navmesh_cache_matches)
 from src.output_manifest import build_route_manifest, config_digest, write_batch_manifest, write_json_atomic
+from src.generation.resume import load_route_report
 
 
 class BatchResumeTest(unittest.TestCase):
+    def test_invalid_prior_validation_is_regenerated(self):
+        """截断的旧报告应回到待运行状态，而非中断整批次。"""
+        with tempfile.TemporaryDirectory() as directory:
+            route = Path(directory)
+            (route / "validation.json").write_text('{"unfinished":', encoding="utf-8")
+            self.assertEqual(load_route_report(route), {})
+
+    def test_non_mcap_resume_rejects_stale_effective_snapshot(self):
+        """配置快照文件不能代替当前路线的配置一致性判断。"""
+        config = {"output": {"mcap": False, "video": False,
+                             "poses_json": False, "trajectory_topdown": False}}
+        with tempfile.TemporaryDirectory() as directory:
+            route = Path(directory)
+            (route / "validation.json").touch()
+            (route / "effective_config.yaml").touch()
+            report = {"config": {"output": {**config["output"], "video": True}}}
+            self.assertFalse(is_route_complete(route, report, config))
+
     def test_mcap_resume_checks_recorded_configuration(self):
         """已有配置快照不能让不同编码的旧 MCAP 被当成本次产物。"""
         with tempfile.TemporaryDirectory() as directory:

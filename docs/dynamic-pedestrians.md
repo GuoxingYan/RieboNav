@@ -4,7 +4,9 @@
 
 ## 已提交实现
 
-- `src/dynamic_pedestrians.py` 提供同步帧 SMPL-X 代理胶囊最小表面净距计算，以及对 Avatar driver 矩阵/胶囊形状的校验。
+- `src/obstacles/pedestrians/collision.py` 提供同步帧 SMPL-X 代理胶囊最小表面净距计算，
+  `src/obstacles/pedestrians/driver.py` 校验 Avatar driver；
+  `src/dynamic_pedestrians.py` 保留旧导入兼容。
 - `tests/test_dynamic_pedestrians.py` 覆盖胶囊相交、分离、端点最近点、零长度胶囊、逐帧检测及帧数不匹配。
 - `.scratch/wanda-gamma/` 保存本机端到端实验脚本、输入路线和验证产物，不属于正式接口。需要复现端到端渲染时，参照该目录 README 的命令和实验环境。
 

@@ -32,4 +32,7 @@ navigation_scenarios:
 
 规划代理为水平圆形 footprint，和任意网格的真实碰撞形状并不等价。障碍绕行会受周边 NavMesh 空间、轨迹缓冲区、运动曲率和 rich 路线长度限制；这些条件不兼容时应重采样或报告失败。Gaussian/mesh 叠加沿用既有场景渲染流程，障碍外观通过 Habitat 对象实例叠加显示。
 
-核心实现位于 `src/navigation_scenarios.py`、`src/avoidance.py`、`src/planning.py` 与 `src/pipeline.py`；纯几何与场景规则测试位于 `tests/test_navigation_scenarios.py`。
+核心实现位于 `src/obstacles/scenarios.py`、`src/obstacles/orchestration/`、
+`src/navigation/avoidance.py`、`src/navigation/planner.py` 与
+`src/generation/workflow.py`；旧根模块保留兼容导入。纯几何与场景规则测试
+位于 `tests/test_navigation_scenarios.py`。

@@ -1,5 +1,7 @@
 """采集相机轨迹坐标变换和缓冲距离判定测试。"""
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -7,7 +9,7 @@ from scipy.spatial import cKDTree
 from src.planning import (_SNAPPED_CANDIDATE_CACHE, _snapped_camera_candidates,
                                 _load_camera_trajectory_file, classify_camera_trajectory_islands,
                                 route_within_camera_buffer,
-                                choose_weighted_camera_candidate)
+                                choose_route, choose_weighted_camera_candidate)
 
 
 class CameraTrajectoryPriorTest(unittest.TestCase):
@@ -26,6 +28,44 @@ class CameraTrajectoryPriorTest(unittest.TestCase):
     def test_disabled_prior_accepts_any_route(self):
         points = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 100.0]])
         self.assertTrue(route_within_camera_buffer(points, None, 1.0))
+
+    def test_route_selection_accepts_explicit_navmesh_path_with_camera_prior(self):
+        """显式传入 NavMesh 路径时应进入相机候选分支，而不是抛出名称错误。"""
+        class FakePathfinder:
+            """提供路线选择前置查询所需的最小 NavMesh 接口。"""
+
+            def __init__(self):
+                """初始化一个面积足够但没有相机候选点的连通岛。"""
+                self.num_islands = 1
+
+            def island_area(self, island):
+                """返回满足最小面积要求的连通岛面积。"""
+                return 100.0
+
+        config = {
+            "navigation": {
+                "seed": 7,
+                "use_camera_trajectory_prior": True,
+                "prefer_camera_trajectory_endpoints": True,
+                "use_camera_trajectory_density_filter": False,
+                "camera_trajectory_buffer_m": 5.0,
+                "camera_anchor_snap_distance_m": 0.25,
+                "island_index": None,
+                "min_island_area_m2": 10.0,
+                "start": None,
+                "goal": None,
+                "min_route_length_m": 5.0,
+                "max_route_length_m": 20.0,
+                "sample_attempts": 2,
+            }
+        }
+        camera_prior = {"source_file": "cameras.json"}
+        with patch("src.navigation.planner.load_camera_trajectory",
+                   return_value=camera_prior), \
+                patch("src.navigation.planner._snapped_camera_candidates",
+                      return_value=(np.empty((0, 3)), np.empty((0,), dtype=np.int64))):
+            with self.assertRaisesRegex(RuntimeError, "相机轨迹在所选 NavMesh 岛上不足两个候选点"):
+                choose_route(FakePathfinder(), config, navmesh_path=Path("wanda.navmesh"))
 
     def test_dense_capture_points_receive_higher_sampling_probability(self):
         """按采集点密度加权时，高密度点的权重必须更大且归一化。"""

@@ -330,7 +330,7 @@ def render_ground_sliced_gaussian_topdown(sim, triangles_by_island, config, worl
     from PIL import Image
     import magnum as mn
     import habitat_sim as hs
-    from .planning import yaw_quaternion
+    from src.navigation.planner import yaw_quaternion
 
     visual = config["visualization"]
     scene_dir = Path(config["scene"]["directory"])

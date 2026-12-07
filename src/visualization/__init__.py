@@ -1,0 +1,40 @@
+"""提供俯视图、NavMesh 叠加与可视化坐标投影能力。"""
+
+from src.visualization.topdown import (
+    _GAUSSIAN_TOPDOWN_CACHE,
+    _add_sampled_heading_arrows,
+    _finish_axis,
+    _load_cached_navmesh,
+    _load_static_base,
+    _mesh_image_extent,
+    _pixel_colors,
+    _save_figure,
+    _static_visualization_key,
+    project_navmesh_to_topdown_pixels,
+    project_navmesh_world_to_topdown_pixels,
+    render_ground_sliced_gaussian_topdown,
+    _add_sampled_heading_arrows as add_sampled_heading_arrows,
+    _load_static_base as load_static_base,
+    _static_visualization_key as static_visualization_key,
+    save_camera_density_comparison,
+    save_gaussian_navmesh_overlay,
+    topdown_plots,
+)
+
+__all__ = [
+    "project_navmesh_to_topdown_pixels",
+    "project_navmesh_world_to_topdown_pixels",
+    "render_ground_sliced_gaussian_topdown",
+    "save_camera_density_comparison",
+    "save_gaussian_navmesh_overlay",
+    "topdown_plots",
+    "load_static_base",
+    "static_visualization_key",
+    "add_sampled_heading_arrows",
+    "_GAUSSIAN_TOPDOWN_CACHE",
+    "_load_cached_navmesh",
+    "_load_static_base",
+    "_mesh_image_extent",
+    "_pixel_colors",
+    "_static_visualization_key",
+]

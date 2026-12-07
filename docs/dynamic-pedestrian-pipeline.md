@@ -17,7 +17,7 @@
 ```bash
 export CLOUDROBO_AVATAR_ROOT=/path/to/avatars
 PYTHONPATH=. /data/anaconda3/envs/cloudrobo-gamma-run/bin/python \
-  scripts/run_dynamic_avoidance_batch.py \
+  scripts/obstacles/run_pedestrian_crossing_batch.py \
   --config configs/default.yaml \
   --driver /path/to/pedestrian.driver.pkl \
   --output outputs/dynamic-avoidance-batch/results \

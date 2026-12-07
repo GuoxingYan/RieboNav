@@ -1,5 +1,8 @@
 # Wanda Plaza / SanyaPo Habitat-GS 导航
 
+源码按业务能力分包，入口、依赖方向和旧脚本兼容路径见
+[代码架构说明](docs/architecture.md)。原有 `scripts/` 根目录命令继续可用。
+
 室外场景导航数据生成与验证工具：从带颜色的 mesh 生成 NavMesh，结合 `cameras.json` 采集轨迹先验规划路线，并按运动学约束生成 D435 视角的 Gaussian RGB 视频、位姿 JSON、MCAP 和诊断图。丰富运动模式支持弧线掉头、S 弯、切向弧线及盲端倒车；正向段连接会尝试切向连续运动，候选不满足 NavMesh 或轨迹缓冲约束时回退到常规连接。
 
 ## 快速开始
