@@ -7,7 +7,6 @@ import numpy as np
 from src.config.loader import resolve_path
 
 
-# 兼容 src.planning 的可变缓存引用，旧入口和能力模块必须共用同一对象。
 _SNAPPED_CANDIDATE_CACHE = {}
 
 

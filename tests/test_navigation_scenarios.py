@@ -7,10 +7,11 @@ import numpy as np
 import tempfile
 from pathlib import Path
 
-from src.navigation_scenarios import (choose_scenario, gate_is_passable,
-                                      glb_vertical_bounds, scaled_asset_transform,
-                                      merge_scenario_tag, plan_around_obstacles, plan_edge_follow,
-                                      obj_vertical_bounds, scenario_obstacles)
+from src.obstacles.scenarios import choose_scenario, gate_is_passable, merge_scenario_tag
+from src.obstacles.asset_geometry import glb_vertical_bounds, scaled_asset_transform, obj_vertical_bounds
+from src.navigation.avoidance import plan_around_obstacles
+from src.obstacles.orchestration import build_edge_follow_scenario
+from src.obstacles.placement import scenario_obstacles
 
 
 class NavigationScenarioTest(unittest.TestCase):
@@ -118,7 +119,7 @@ class NavigationScenarioTest(unittest.TestCase):
         config = {"navmesh": {"agent_width_m": 0.5},
                   "navigation_scenarios": {"gate_half_gap_m": 1.2,
                       "safety_margin_m": 0.1}}
-        from src.navigation_scenarios import plan_around_obstacles
+        from src.navigation.avoidance import plan_around_obstacles
 
         class NeverCalledPathfinder:
             """可证明可通过门洞不触发 A* 的测试替身。"""
@@ -195,7 +196,7 @@ class NavigationScenarioTest(unittest.TestCase):
                 return abs(float(x)) <= 2.0 and 0.0 <= float(z) <= 10.0
 
         points = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]])
-        route = plan_edge_follow(BoundedPathfinder(), points,
+        route = build_edge_follow_scenario(BoundedPathfinder(), points,
                                  {"navigation_scenarios": {
                                      "edge_distance_m": 0.6,
                                      "edge_sample_spacing_m": 0.5}})

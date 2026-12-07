@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 import imageio.v2 as imageio
 import magnum as mn
 import numpy as np
-from scripts.people.render_gamma_avatars import camera_pose, make_sim, write_dataset
+from scripts.obstacles.people.render_gamma_avatars import camera_pose, make_sim, write_dataset
 
 
 def main():

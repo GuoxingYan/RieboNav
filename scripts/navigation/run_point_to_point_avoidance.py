@@ -111,7 +111,7 @@ def _make_kinematic_detour(baseline, baseline_times, route, collision_station,
 
 def _parameterize_detour(points, ground_y, args):
     """复用项目差速路径速度规划器生成限速、限曲率的离散运动学状态。"""
-    from src.motion_primitives import time_parameterize_path
+    from src.navigation.motion_primitives import time_parameterize_path
 
     spatial = np.column_stack((points[:, 0], np.full(len(points), ground_y), points[:, 1]))
     config = {"motion": {

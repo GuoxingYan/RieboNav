@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy.spatial import cKDTree
 
-from src.planning import (_SNAPPED_CANDIDATE_CACHE, _snapped_camera_candidates,
+from src.navigation.planner import (_SNAPPED_CANDIDATE_CACHE, _snapped_camera_candidates,
                                 _load_camera_trajectory_file, classify_camera_trajectory_islands,
                                 route_within_camera_buffer,
                                 choose_route, choose_weighted_camera_candidate)

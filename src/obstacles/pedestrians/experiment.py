@@ -23,30 +23,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+
 import json
 import math
 import pickle
 from pathlib import Path
 
 import numpy as np
-from src.obstacles.pedestrians.collision import _capsule_clearance_series, moving_circle_clearance
+from src.obstacles.pedestrians.collision import (_capsule_clearance_series,
+                                                  moving_circle_clearance)
 from src.navigation.controllers.dwa import (_heading_to_target, _step, _rate_limit, _lookahead_index, _predict, _controller, run_controller, _interpolate_path)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _driver_root_and_radius(driver_path):
@@ -471,26 +457,3 @@ def run_experiment(args):
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if not report["success"]:
         raise RuntimeError("动态避障未通过验收；请查看 report.json 与轨迹图")
-
-
-def main():
-    """解析可复现实验输入并启动动态行人对照仿真。"""
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--driver", default="outputs/person-a.driver.pkl")
-    parser.add_argument("--navmesh", default="data/scene_fullres/wanda.navmesh")
-    parser.add_argument("--output", default="outputs/dynamic-avoidance")
-    parser.add_argument("--start", nargs=3, type=float, default=[-36.0, 10.9, 5.0])
-    parser.add_argument("--goal", nargs=3, type=float, default=[-30.0, 10.9, 5.0])
-    parser.add_argument("--pedestrian-speed", type=float, default=0.85)
-    parser.add_argument("--pedestrian-delay", type=float, default=0.0)
-    parser.add_argument("--time-offset", type=float, default=8.0)
-    parser.add_argument("--crossing-half-length", type=float, default=2.5)
-    parser.add_argument("--robot-radius", type=float, default=0.25)
-    parser.add_argument("--max-time", type=float, default=30.0)
-    parser.add_argument("--episode-seconds", type=float, default=8.2)
-    run_experiment(parser.parse_args())
-
-
-if __name__ == "__main__":
-    main()

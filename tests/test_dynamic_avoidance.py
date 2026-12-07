@@ -4,10 +4,14 @@ import unittest
 
 import numpy as np
 
-from src.dynamic_avoidance import (_lookahead_index, _predict, fixed_episode_states,
-                               moving_circle_clearance, run_controller,
-                               _capsule_clearance_series)
-from scripts.render_dynamic_avoidance_camera import (_avatar_local_time, _camera_pose_for_path,
+from src.obstacles.pedestrians.experiment import fixed_episode_states
+from src.obstacles.pedestrians.collision import (
+    moving_circle_clearance, _capsule_clearance_series,
+)
+from src.navigation.controllers.dwa import (
+    _lookahead_index, _predict, run_controller,
+)
+from scripts.rendering.render_dynamic_avoidance_camera import (_avatar_local_time, _camera_pose_for_path,
                                      _camera_agent_pose, extend_camera_states)
 
 

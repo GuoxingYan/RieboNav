@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
-from src.dynamic_avoidance import _capsule_clearance_series  # noqa: E402
-from src.dynamic_avoidance_batch_planning import _candidate_states, _make_lateral_detour, plan_avoidance  # noqa: E402
+from src.obstacles.pedestrians.collision import _capsule_clearance_series  # noqa: E402
+from src.navigation.pedestrian_detour import _candidate_states, _make_lateral_detour, plan_avoidance  # noqa: E402
 
 
 class PlanningTests(unittest.TestCase):

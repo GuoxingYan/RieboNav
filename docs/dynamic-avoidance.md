@@ -16,7 +16,7 @@
 
 ```bash
 /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python -B -m unittest tests.test_dynamic_avoidance_batch_core tests.test_dynamic_avoidance_batch_planning -v
-python3 -m src.dynamic_avoidance
+python3 scripts/obstacles/run_dynamic_avoidance_experiment.py
 ```
 
 实验先使用 NavMesh 上 `[-36, 10.9, 5]` 到 `[-30, 10.9, 5]` 的简短路线，并自动搜索能产生动态碰撞的行人起播延迟；随后用同一 driver、同一行人空间轨迹和绝对时间轴运行无避障/避障两组。行人不会因机器人减速、绕行或停止而改变播放时间。若默认段不在有效 NavMesh 上或无法标定基线碰撞，可通过 `--start`、`--goal`、`--driver`、`--navmesh` 调整输入。改变输入后，需检查报告中的基线碰撞和 NavMesh 指标。
@@ -43,7 +43,7 @@ python3 -m src.dynamic_avoidance
 
 ```bash
 /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python -B \
-  scripts/render_dynamic_avoidance_camera.py \
+  scripts/rendering/render_dynamic_avoidance_camera.py \
   --width 960 --height 540 \
   --output outputs/dynamic-avoidance/video
 ```

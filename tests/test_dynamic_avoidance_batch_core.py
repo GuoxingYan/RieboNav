@@ -4,10 +4,12 @@ import unittest
 
 import numpy as np
 
-from src.dynamic_avoidance_batch_core import (align_driver_segment, combine_lateral_detours,
-                        project_route_stations, route_has_lateral_corridor,
-                        sample_crossing_stations,
-                        transform_driver)
+from src.navigation.avoidance_candidates import (
+    combine_lateral_detours, route_has_lateral_corridor,
+)
+from src.navigation.route_geometry import project_route_stations
+from src.obstacles.pedestrians.crossing import sample_crossing_stations
+from src.obstacles.pedestrians.transform import align_driver_segment, transform_driver
 
 
 class BatchCoreTests(unittest.TestCase):

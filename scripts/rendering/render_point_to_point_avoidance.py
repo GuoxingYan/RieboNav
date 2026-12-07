@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPERIMENT = ROOT / "outputs/point-to-point"
 sys.path.insert(0, str(ROOT))
 
-from scripts.render_dynamic_avoidance_camera import _make_navigation_sim, _set_camera
+from scripts.rendering.render_dynamic_avoidance_camera import _make_navigation_sim, _set_camera
 from src.simulation.avatars import write_dataset
 
 

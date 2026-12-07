@@ -8,12 +8,12 @@
 
 ```bash
 conda activate cloudrobo-habitat-gs
-bash scripts/run_validation.sh --config configs/default.yaml
-bash scripts/run_validation.sh --config configs/default.yaml --skip-bake --single
-bash scripts/run_validation.sh --config configs/default.yaml --bake-only
+bash scripts/environment/run_validation.sh --config configs/default.yaml
+bash scripts/environment/run_validation.sh --config configs/default.yaml --skip-bake --single
+bash scripts/environment/run_validation.sh --config configs/default.yaml --bake-only
 ```
 
-默认输出到 `outputs/default/`。批处理可用 `--count N` 覆盖 YAML 中的轨迹数，用 `--force` 重建已有路线。续跑时会校验配置快照和必需产物，跳过已完成路线。全密度批次入口是 `scripts/run_fullres_50.sh`，也可指定配置和输出目录作为前两个参数。
+默认输出到 `outputs/default/`。批处理可用 `--count N` 覆盖 YAML 中的轨迹数，用 `--force` 重建已有路线。续跑时会校验配置快照和必需产物，跳过已完成路线。全密度批次入口是 `scripts/environment/run_fullres_50.sh`，也可指定配置和输出目录作为前两个参数。
 
 测试命令：
 
@@ -26,7 +26,7 @@ PYTHONPATH=. python -m unittest discover -s tests -v
 默认原始输入路径是 `data/Wanda Plaza/`，它是指向 `/data/data/Wanda Plaza` 的链接。也可显式传入：
 
 ```bash
-python scripts/prepare_scene.py --input "data/Wanda Plaza" \
+python scripts/scene/prepare_scene.py --input "data/Wanda Plaza" \
   --crop -50 10 -40 20 --out data/scene_crop
 ```
 
@@ -60,10 +60,10 @@ mesh 和 Gaussian 使用同一源坐标包围盒；mesh 三角形仅在三个顶
 - `camera_trajectory_density_comparison.png`：采集轨迹密度过滤前后对照及独立轨迹视图。
 - `path.npy`、`trajectory.npy`：内部规划折线和代理轨迹，用于复核及汇总图生成。
 
-批量结果可用 `scripts/summarize_results.py` 汇总成 HTML：
+批量结果可用 `scripts/tools/summarize_results.py` 汇总成 HTML：
 
 ```bash
-python scripts/summarize_results.py --results outputs/default \
+python scripts/tools/summarize_results.py --results outputs/default \
   --output outputs/default/summary.html
 ```
 
@@ -71,7 +71,7 @@ python scripts/summarize_results.py --results outputs/default \
 
 ## 构建 Habitat-GS
 
-源码位于本地忽略目录 `habitat-gs/`，构建脚本为 `scripts/build_habitat_gs.sh`，所需 GLM 头文件位于 `data/system-deps/`。构建依赖仅保留静态场景加载、导航和 CUDA Gaussian 渲染所需组件；设置见 `third_party/` 中补丁与资源配置。
+源码位于本地忽略目录 `habitat-gs/`，构建脚本为 `scripts/environment/build_habitat_gs.sh`，所需 GLM 头文件位于 `data/system-deps/`。构建依赖仅保留静态场景加载、导航和 CUDA Gaussian 渲染所需组件；设置见 `third_party/` 中补丁与资源配置。
 
 ## 本地目录迁移
 
@@ -80,7 +80,7 @@ python scripts/summarize_results.py --results outputs/default \
 - `data/logs/`：依赖下载、构建和运行日志。
 - `outputs/`：默认运行结果、批次报告和汇总 HTML。
 
-以上目录均被 Git 忽略，不上传原始 Gaussian、mesh、视频或大型 HTML。旧 `deployment/` 下的场景资产、日志和临时验证目录不会在代码迁移时自动移动；盘点后可运行 `bash scripts/migrate_local_data.sh` 将其原位归入 `data/` 或 `outputs/`。如果新旧同名目录都存在，脚本会跳过该项，不覆盖。全密度批次脚本在新场景目录缺失时会回退读取旧的 `deployment/scene_fullres/`。
+以上目录均被 Git 忽略，不上传原始 Gaussian、mesh、视频或大型 HTML。旧 `deployment/` 下的场景资产、日志和临时验证目录不会在代码迁移时自动移动；盘点后可运行 `bash scripts/environment/migrate_local_data.sh` 将其原位归入 `data/` 或 `outputs/`。如果新旧同名目录都存在，脚本会跳过该项，不覆盖。全密度批次脚本在新场景目录缺失时会回退读取旧的 `deployment/scene_fullres/`。
 
 ## 避障原型限制
 

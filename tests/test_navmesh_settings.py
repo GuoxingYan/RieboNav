@@ -2,7 +2,7 @@
 
 import unittest
 
-from src.planning import navmesh_agent_radius
+from src.navigation.planner import navmesh_agent_radius
 from src.simulation.navmesh import (build_navmesh_settings,
                                     navmesh_cache_matches,
                                     navmesh_cache_settings)

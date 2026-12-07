@@ -8,7 +8,7 @@ from mcap.reader import make_reader
 from mcap_ros2.reader import read_ros2_messages
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
 
-from src.mcap_output import (NavigationMcapWriter, _compressed_depth, _compressed_image,
+from src.recording.mcap import (NavigationMcapWriter, _compressed_depth, _compressed_image,
                              _quantize_depth, mcap_camera_options, sanitize_depth)
 
 
@@ -148,7 +148,7 @@ class McapOutputTest(unittest.TestCase):
             writer.add_frame(writer.timestamp_ns(0), np.zeros((24, 32, 3), dtype=np.uint8),
                              np.ones((24, 32), dtype=np.float32), [0.0, 0.0, 0.0],
                              [0.0, 0.0, 0.0, 1.0], 0)
-            with patch("src.mcap_output._split_annexb_access_units",
+            with patch("src.recording.mcap._split_annexb_access_units",
                        side_effect=RuntimeError("decode split failed")):
                 with self.assertRaisesRegex(RuntimeError, "decode split failed"):
                     writer.finish()

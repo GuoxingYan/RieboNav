@@ -3,7 +3,8 @@ import unittest
 
 import numpy as np
 
-from src.avoidance import composite_obstacle_rgb, plan_around_synthetic_obstacle
+from src.navigation.avoidance import plan_around_synthetic_obstacle
+from src.simulation.obstacles import composite_obstacle_rgb
 
 
 class AvoidanceTest(unittest.TestCase):

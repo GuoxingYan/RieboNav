@@ -8,4 +8,4 @@ SCENE="$PROJECT_ROOT/data/scene_fullres"
 if [[ ! -d "$SCENE" && -d "$PROJECT_ROOT/deployment/scene_fullres" ]]; then
   SCENE="$PROJECT_ROOT/deployment/scene_fullres"
 fi
-bash "$PROJECT_ROOT/scripts/run_batch_50.sh" "$CONFIG" "$OUTPUT" "$SCENE"
+bash "$PROJECT_ROOT/scripts/environment/run_batch_50.sh" "$CONFIG" "$OUTPUT" "$SCENE"

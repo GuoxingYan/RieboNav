@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from src.motion_primitives import (ACTION_TYPES, assign_batch_actions,
+from src.navigation.motion_primitives import (ACTION_TYPES, assign_batch_actions,
                                    rich_action_fallbacks,
                                    classify_trajectory_tags, generate_curve_action,
                                    smooth_clothoid_polyline, time_parameterize_path)
-from src.planning import (_build_operation_frames, _maximum_discrete_curvature,
+from src.navigation.planner import (_build_operation_frames, _maximum_discrete_curvature,
                           _connect_segments, _merge_forward_operations,
                           _path_endpoint_tangent, _path_length, rich_action_scales,
                           _try_tangent_connector)
@@ -100,7 +100,7 @@ class MotionPrimitivesTest(unittest.TestCase):
         config = {"motion": {"curve_sample_spacing_m": 0.05,
                              "minimum_turn_radius_m": 0.3},
                   "navigation": {"camera_trajectory_buffer_m": 0.0}}
-        with patch("src.planning._shortest_path",
+        with patch("src.navigation.planner._shortest_path",
                    return_value=np.asarray([start_stub, end_stub])):
             connector = _try_tangent_connector(
                 self.OpenNavMesh(), start, end, np.array([1.0, 0.0]),
@@ -168,9 +168,9 @@ class MotionPrimitivesTest(unittest.TestCase):
                   [{"points": following_points, "reverse": False,
                     "events": [{"type": "second", "start_distance_m": 0.0,
                                 "end_distance_m": 5.0}]}]]
-        with (patch("src.planning._shortest_path",
+        with (patch("src.navigation.planner._shortest_path",
                     return_value=np.asarray([start_stub, end_stub])),
-              patch("src.planning.load_camera_trajectory", return_value=None)):
+              patch("src.navigation.planner.load_camera_trajectory", return_value=None)):
             operations = _connect_segments(
                 self.OpenNavMesh(), groups, np.random.default_rng(1), 0, config)
 

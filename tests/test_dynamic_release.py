@@ -17,15 +17,15 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_batch_and_camera_modules_import_without_scratch(self):
         """批量和相机模块必须从正式包导入，无需实验目录。"""
-        for name in ("scripts.run_dynamic_avoidance_batch",
-                     "scripts.render_dynamic_avoidance_camera",
-                     "scripts.people.render_occlusion_demo"):
+        for name in ("scripts.obstacles.run_pedestrian_crossing_batch",
+                     "scripts.rendering.render_dynamic_avoidance_camera",
+                     "scripts.obstacles.people.render_occlusion_demo"):
             with self.subTest(module=name):
                 self.assertIsNotNone(importlib.import_module(name))
 
     def test_dataset_writer_uses_supplied_scene_directory(self):
         """生成的场景配置必须引用调用者指定的资源而不是默认场景。"""
-        from scripts.people.render_gamma_avatars import write_dataset
+        from scripts.obstacles.people.render_gamma_avatars import write_dataset
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             source, output = root / "source", root / "output"
@@ -37,7 +37,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_dataset_resolves_avatar_paths_and_rejects_wrong_fps(self):
         """相对资源目录转换成绝对路径，非 40 FPS 的 driver 不可用于渲染。"""
-        from scripts.people.render_gamma_avatars import write_dataset
+        from scripts.obstacles.people.render_gamma_avatars import write_dataset
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             driver = root / "driver.pkl"
@@ -53,14 +53,14 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_collision_clearance_returns_minimum_across_all_frames(self):
         """首帧碰撞不能使检测器忽略后续更深的碰撞。"""
-        from src.dynamic_pedestrian_collision import minimum_capsule_clearance
+        from src.obstacles.pedestrians.collision import minimum_capsule_clearance
         first = np.array([[[0, 0, 0, 0, 0, 0, .5]], [[0, 0, 0, 0, 0, 0, .5]]])
         second = np.array([[[.75, 0, 0, .75, 0, 0, .5]], [[0, 0, 0, 0, 0, 0, .5]]])
         self.assertAlmostEqual(minimum_capsule_clearance(first, second), -1.0)
 
     def test_robot_rejects_bent_or_blocked_route(self):
         """弯曲路径或被 NavMesh 裁剪的步进不得伪造到达终点。"""
-        from scripts.generate_point_to_point_collision import build_robot
+        from scripts.navigation.generate_point_to_point_collision import build_robot
 
         class Finder:
             """模拟通畅或被障碍裁剪的 NavMesh 步进。"""
@@ -81,7 +81,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_collision_metrics_use_pedestrian_start_delay(self):
         """碰撞检查必须按照生成报告的起播偏移定位人体胶囊。"""
-        from scripts.run_point_to_point_avoidance import _collision_metrics
+        from scripts.navigation.run_point_to_point_avoidance import _collision_metrics
         states = np.zeros((3, 5))
         times = np.array([0., 1., 2.])
         capsules = np.array([[[0., 0., 0., 0., 0., 0., .2]],
@@ -91,7 +91,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_resample_frames_uses_timestamps_and_unwraps_yaw(self):
         """输出帧按目标时间采样，跨越角度边界时不反向旋转。"""
-        from scripts.run_dynamic_avoidance_batch import _resample_frames
+        from scripts.obstacles.run_pedestrian_crossing_batch import _resample_frames
         frames = [(np.array([0., 0., 0.]), 3., 0.),
                   (np.array([2., 0., 0.]), -3., 1.)]
         result = _resample_frames(frames, 2.)
@@ -101,7 +101,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_render_frames_reject_collisions_after_resampling(self):
         """输出轨迹重新碰撞时不得沿用控制轨迹的成功报告。"""
-        from scripts.run_dynamic_avoidance_batch import _validate_render_frames
+        from scripts.obstacles.run_pedestrian_crossing_batch import _validate_render_frames
         frames = [(np.array([-1., 0., 0.]), 0., 0.),
                   (np.array([1., 0., 0.]), 0., 1.)]
         tracks = [{"capsules": np.array([[[0., 0., 0., 0., 0., 0., .3]],
@@ -112,7 +112,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_camera_states_follow_npz_timestamps(self):
         """视频帧率变化时相机仍按原始轨迹时间运行。"""
-        from scripts.render_dynamic_avoidance_camera import resample_camera_states
+        from scripts.rendering.render_dynamic_avoidance_camera import resample_camera_states
         states = np.array([[0., 0., 3.], [2., 0., -3.]])
         result = resample_camera_states(states, [0., 1.], [0., .5, 1., 1.5])
         np.testing.assert_allclose(result[:, 0], [0., 1., 2., 2.])
@@ -120,7 +120,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_retry_does_not_overwrite_existing_case(self):
         """重试目录已存在时保留其全部内容。"""
-        from scripts.run_dynamic_avoidance_batch import run_case
+        from scripts.obstacles.run_pedestrian_crossing_batch import run_case
         with tempfile.TemporaryDirectory() as directory:
             existing = Path(directory) / "resample_01/case_0000"
             existing.mkdir(parents=True)
@@ -135,7 +135,7 @@ class DynamicReleaseTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         environment = dict(os.environ)
         environment.pop("PYTHONPATH", None)
-        result = subprocess.run([sys.executable, str(root / "scripts/people/render_occlusion_demo.py"),
+        result = subprocess.run([sys.executable, str(root / "scripts/obstacles/people/render_occlusion_demo.py"),
                                  "--help"], cwd="/tmp", env=environment,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

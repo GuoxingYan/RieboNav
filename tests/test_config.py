@@ -96,14 +96,12 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("motion.fps", result.stderr)
         self.assertIn("ValueError", result.stderr)
 
-    def test_legacy_planning_import_resolves_same_loader(self):
-        """迁移期间旧规划模块仍提供相同的配置入口。"""
+    def test_configuration_api_is_owned_by_config_package(self):
+        """配置读取和资源路径解析由 config 能力提供。"""
         from src.config.loader import load_config, resolve_path
-        from src.planning import load_config as old_load_config
-        from src.planning import resolve_path as old_resolve_path
 
-        self.assertIs(load_config, old_load_config)
-        self.assertIs(resolve_path, old_resolve_path)
+        self.assertTrue(callable(load_config))
+        self.assertTrue(callable(resolve_path))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.run_dynamic_avoidance_batch import _next_retry_args  # noqa: E402
+from scripts.obstacles.run_pedestrian_crossing_batch import _next_retry_args  # noqa: E402
 
 
 class RunnerRetryTests(unittest.TestCase):

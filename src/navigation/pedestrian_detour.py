@@ -84,7 +84,7 @@ def _make_lateral_detour(baseline, baseline_times, route, crossings, sides, offs
     normal = np.column_stack((tangent[:, 1], -tangent[:, 0]))
     detoured = baseline[:, :2] + normal * lateral[:, None]
     spatial = np.column_stack((detoured[:, 0], np.zeros(len(detoured)), detoured[:, 1]))
-    from src.motion_primitives import time_parameterize_path
+    from src.navigation.motion_primitives import time_parameterize_path
 
     config = {"motion": {
         "model": "differential_drive", "curve_sample_spacing_m": 0.05,
@@ -113,7 +113,7 @@ def _candidate_states(baseline, times, route, stations, sides, offset, episode_e
                       ground_y=0.0, control_dt=0.1, max_speed_mps=1.2,
                       max_yaw_rate_radps=1.2, pathfinder=None):
     """沿原始基线叠加平滑侧移，再调用项目差速参数化器生成候选。"""
-    from src.motion_primitives import time_parameterize_path
+    from src.navigation.motion_primitives import time_parameterize_path
 
     baseline = np.asarray(baseline, dtype=np.float64)
     route = np.asarray(route, dtype=np.float64)

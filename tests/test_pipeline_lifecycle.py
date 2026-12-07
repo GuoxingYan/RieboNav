@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from src.pipeline import _remove_render_obstacles, _validate_rgb_quality
+from src.generation.render import _remove_render_obstacles, _validate_rgb_quality
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +80,7 @@ class PipelineLifecycleTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "RGB"):
             _validate_rgb_quality([1.0, 2.0, 3.0])
         code = (
-            "from src.pipeline import _validate_rgb_quality; "
+            "from src.generation.workflow import _validate_rgb_quality; "
             "_validate_rgb_quality([1.0, 2.0, 3.0])"
         )
         import subprocess

@@ -1,6 +1,6 @@
 # Rich-motion 轨迹预览
 
-`scripts/generate_rich_motion_preview.py` 调用项目现有 NavMesh 规划器生成一条丰富运动轨迹，并输出逐帧 CSV/JSON、路线俯视图、运动学曲线与验证报告。`scripts/render_rich_motion_preview.py` 读取通过验证的 CSV，在 Habitat-GS 场景中生成对应的第一人称 RGB MP4。该预览用于检查动作模板与渲染，不生成 MCAP，也不代替批量生成验收。
+`scripts/navigation/generate_rich_motion_preview.py` 调用项目现有 NavMesh 规划器生成一条丰富运动轨迹，并输出逐帧 CSV/JSON、路线俯视图、运动学曲线与验证报告。`scripts/navigation/render_rich_motion_preview.py` 读取通过验证的 CSV，在 Habitat-GS 场景中生成对应的第一人称 RGB MP4。该预览用于检查动作模板与渲染，不生成 MCAP，也不代替批量生成验收。
 
 ## 前置条件
 
@@ -14,7 +14,7 @@
 ```bash
 cd /data/projects/CloudRobo
 PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
-  scripts/generate_rich_motion_preview.py \
+  scripts/navigation/generate_rich_motion_preview.py \
   --config configs/fullres-5.yaml \
   --output outputs/rich-motion-preview \
   --batch-seed 1701 \
@@ -29,7 +29,7 @@ PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
 
 ```bash
 PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
-  scripts/render_rich_motion_preview.py \
+  scripts/navigation/render_rich_motion_preview.py \
   --config configs/fullres-5.yaml \
   --trajectory outputs/rich-motion-preview/trajectory.csv \
   --output outputs/rich-motion-preview/navigation_rgb_preview.mp4

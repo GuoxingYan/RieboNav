@@ -171,14 +171,9 @@ def plan_around_obstacles(pathfinder, points, obstacles, config):
     """保留原导航导出，转交障碍物场景编排能力执行路径重规划。"""
     from src.obstacles.orchestration import build_obstacle_scenario
 
-    # 兼容旧 src.avoidance._astar 的 monkeypatch；旧模块现与本模块共享对象。
-    route_planner = globals().get("_astar", astar)
     return build_obstacle_scenario(
-        pathfinder, points, obstacles, config, route_planner)
+        pathfinder, points, obstacles, config, astar)
 
 
-_astar = astar
-
-
-__all__ = ["_astar", "astar", "plan_around_obstacles",
+__all__ = ["astar", "plan_around_obstacles",
            "plan_around_synthetic_obstacle"]

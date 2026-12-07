@@ -3,9 +3,10 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from src.cli import (effective_config_text, is_route_complete, required_route_outputs,
-                     navmesh_cache_matches)
-from src.output_manifest import build_route_manifest, config_digest, write_batch_manifest, write_json_atomic
+from src.config.snapshot import effective_config_text
+from src.generation.resume import is_route_complete, required_route_outputs
+from src.simulation.navmesh import navmesh_cache_matches
+from src.recording.manifest import build_route_manifest, config_digest, write_batch_manifest, write_json_atomic
 from src.generation.resume import load_route_report
 
 

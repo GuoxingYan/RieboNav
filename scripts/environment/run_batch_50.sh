@@ -27,7 +27,7 @@ if [[ ! -f "$SCENE/wanda.navmesh" || ! -f "$SCENE/wanda.navmesh.settings.json" ]
 else
   SKIP_BAKE="--skip-bake"
 fi
-bash "$PROJECT_ROOT/scripts/run_validation.sh" --config "$CONFIG" \
+bash "$PROJECT_ROOT/scripts/environment/run_validation.sh" --config "$CONFIG" \
   --scene-dir "$SCENE" ${SKIP_BAKE:+$SKIP_BAKE} --count 50 --output "$OUTPUT"
-"$PYTHON" "$PROJECT_ROOT/scripts/summarize_results.py" \
+"$PYTHON" "$PROJECT_ROOT/scripts/tools/summarize_results.py" \
   --results "$OUTPUT" --output "$OUTPUT/summary.html"

@@ -8,7 +8,7 @@
 验证通过。
 
 现有构建入口是 `scripts/environment/build_habitat_gs.sh`，旧路径
-`scripts/build_habitat_gs.sh` 保留转发。构建脚本依赖项目指定的
+`scripts/environment/build_habitat_gs.sh` 是构建入口。构建脚本依赖项目指定的
 Conda Python、CUDA 工具链、系统 OpenEXR 和本地 `data/system-deps/`
 头文件。FFmpeg 由运行环境的视频输出链使用；版本和硬件条件应在
 真实场景验收记录中确认。不要把本地源码、场景和临时构建日志加入仓库。

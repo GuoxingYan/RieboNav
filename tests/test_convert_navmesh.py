@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scripts.convert_navmesh import write_obj
+from scripts.scene.convert_navmesh import write_obj
 
 
 class ObjExportTests(unittest.TestCase):

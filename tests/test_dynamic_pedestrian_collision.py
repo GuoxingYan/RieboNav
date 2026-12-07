@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from src.dynamic_pedestrian_collision import minimum_capsule_clearance
+from src.obstacles.pedestrians.collision import minimum_capsule_clearance
 
 
 class CapsuleClearanceTest(unittest.TestCase):

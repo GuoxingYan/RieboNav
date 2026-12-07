@@ -8,7 +8,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 
-from scripts.run_point_to_point_avoidance import _first_completion, _make_kinematic_detour
+from scripts.navigation.run_point_to_point_avoidance import _first_completion, _make_kinematic_detour
 
 
 class AvoidancePlannerTest(unittest.TestCase):

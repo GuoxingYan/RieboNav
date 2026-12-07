@@ -14,38 +14,38 @@ cd /data/projects/CloudRobo
 conda activate cloudrobo-habitat-gs
 
 # 由原始 mesh 与 Gaussian PLY 准备高分辨率场景；首次运行时执行
-python scripts/prepare_scene.py --out data/scene_fullres
+python scripts/scene/prepare_scene.py --out data/scene_fullres
 
 # 准备 NavMesh（首次运行或参数改变后运行一次）
-bash scripts/run_validation.sh --config configs/ackermann-50.yaml \
+bash scripts/environment/run_validation.sh --config configs/ackermann-50.yaml \
   --scene-dir data/scene_fullres --bake-only --output outputs/ackermann-50
 
 # 导出 NavMesh 到 Blender 编辑，再从编辑后的碰撞网格烘焙新 NavMesh
-python scripts/convert_navmesh.py export data/scene_fullres/wanda.navmesh \
+python scripts/scene/convert_navmesh.py export data/scene_fullres/wanda.navmesh \
   data/scene_fullres/wanda_navmesh.obj
-python scripts/convert_navmesh.py bake data/scene_fullres/wanda_navmesh_edited.obj \
+python scripts/scene/convert_navmesh.py bake data/scene_fullres/wanda_navmesh_edited.obj \
   data/scene_fullres/wanda_edited.navmesh \
   --stage-config data/scene_fullres/wanda.stage_config.json \
   --config configs/ackermann-50.yaml
 
 # 阿克曼底盘生成 50 条 MCAP，并在成功后生成汇总 HTML
-bash scripts/run_batch_50.sh configs/ackermann-50.yaml \
+bash scripts/environment/run_batch_50.sh configs/ackermann-50.yaml \
   outputs/ackermann-50 data/scene_fullres
 # 输出：outputs/ackermann-50/route_0000..route_0049/*.mcap
 #       outputs/ackermann-50/summary.html
 
 # SanyaPo 原始数据：先按 Gaussian 数量自动递归切块并落盘缓存
 /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
-  scripts/split_sanyapo_scene.py --input data/sanyapo \
+  scripts/scene/split_sanyapo_scene.py --input data/sanyapo \
   --output data/sanyapo/tiles --max-gaussians 15000000
 # 每个 tile 保存 mesh.ply、point_cloud.ply、cameras.json 和 bounds.json，
 # data/sanyapo/tiles/manifest.json 存储清单；输入不变时重复执行会直接复用缓存。
 
 # 使用默认配置生成一条路线并验证
-bash scripts/run_validation.sh --config configs/default.yaml --single
+bash scripts/environment/run_validation.sh --config configs/default.yaml --single
 
 # 差速底盘全密度 50 条批量生成与 HTML 汇总
-bash scripts/run_fullres_50.sh
+bash scripts/environment/run_fullres_50.sh
 
 # 运行测试
 PYTHONPATH=. python -m unittest discover -s tests -v
@@ -57,20 +57,20 @@ PYTHONPATH=. python -m unittest discover -s tests -v
 
 ```bash
 # 阿克曼底盘单条预验证：限制最小转弯半径，不能原地转向
-bash scripts/run_validation.sh --config configs/examples/ackermann.yaml --single
+bash scripts/environment/run_validation.sh --config configs/examples/ackermann.yaml --single
 
 # 差速底盘旧行为：legacy 运动生成流程，用于和 rich 曲线运动对照
-bash scripts/run_validation.sh --config configs/examples/legacy-differential.yaml --single
+bash scripts/environment/run_validation.sh --config configs/examples/legacy-differential.yaml --single
 
 # 动态避障：在路线中段放置圆柱并生成绕行轨迹
-bash scripts/run_validation.sh --config configs/examples/avoidance-demo.yaml --single
+bash scripts/environment/run_validation.sh --config configs/examples/avoidance-demo.yaml --single
 ```
 
 示例文件均为完整配置，可直接复制后修改。重点对照 `motion.model`、`motion.generation_profile` 和 `avoidance.enabled`；运行前请根据本机数据位置调整 `scene.directory` 与 `navigation.camera_trajectory_file`。
 
 ### 批量生成与汇总
 
-`scripts/run_batch_50.sh <配置> <输出目录> <场景目录>` 是通用 50 条入口。它复用已经存在的 NavMesh，逐条生成路线，并在整批成功后调用 `scripts/summarize_results.py` 写出 `<输出目录>/summary.html`。脚本不会自动烘焙 NavMesh；首次准备场景时先用 `--bake-only` 烘焙，再运行批次。批次可中断后用同一命令续跑，已完成且文件齐全的路线会跳过；不要在输出目录中混用不同配置。需要从头重建时使用底层入口的 `--force`，它会覆盖已有路线结果。
+`scripts/environment/run_batch_50.sh <配置> <输出目录> <场景目录>` 是通用 50 条入口。它复用已经存在的 NavMesh，逐条生成路线，并在整批成功后调用 `scripts/tools/summarize_results.py` 写出 `<输出目录>/summary.html`。脚本不会自动烘焙 NavMesh；首次准备场景时先用 `--bake-only` 烘焙，再运行批次。批次可中断后用同一命令续跑，已完成且文件齐全的路线会跳过；不要在输出目录中混用不同配置。需要从头重建时使用底层入口的 `--force`，它会覆盖已有路线结果。
 
 阿克曼 50 条推荐流程使用 `configs/ackermann-50.yaml`：它打开 MCAP，保留相机轨迹先验过滤，并关闭耗时较高且不影响 MCAP 内容的俯视图和密度对比图。MCAP RGB 可选 `camera.mcap.rgb.encoding: jpeg|h264`，深度可选 `camera.mcap.depth.encoding: 32FC1|16UC1`；通用默认仍是 JPEG + 32FC1 以兼容未验证的播放器，而阿克曼批量配置显式采用 H.264 + 16UC1 并关闭 depth_preview，优先减少归档体积。16UC1 按 `scale_m` 解码为米，厘米量化的理论误差不超过 0.5 cm、量程约 655 m。`camera.depth_preview.enabled` 控制 Foxglove 灰度预览话题；`camera.depth_compression.enabled` 控制额外的 D32Z/zlib 无损深度副本，需下游按自定义格式解码。
 
@@ -81,19 +81,19 @@ bash scripts/run_validation.sh --config configs/examples/avoidance-demo.yaml --s
 只重建汇总页而不重新生成数据：
 
 ```bash
-/data/anaconda3/envs/cloudrobo-habitat-gs/bin/python scripts/summarize_results.py \
+/data/anaconda3/envs/cloudrobo-habitat-gs/bin/python scripts/tools/summarize_results.py \
   --results outputs/ackermann-50 --output outputs/ackermann-50/summary.html
 ```
 
 ### NavMesh 与 Blender 网格互转
 
-`scripts/convert_navmesh.py` 是独立的 NavMesh/网格转换入口。`export` 使用 Habitat-Sim 的 `PathFinder.build_navmesh_vertices()` 导出每个连通岛为 OBJ 对象；导出保留 Habitat Y-up 世界坐标，导入 Blender 后不要再做轴向旋转。OBJ 是默认格式；可用 `--format ply` 导出 PLY，但需要在 Habitat-GS 环境安装 `trimesh`。
+`scripts/scene/convert_navmesh.py` 是独立的 NavMesh/网格转换入口。`export` 使用 Habitat-Sim 的 `PathFinder.build_navmesh_vertices()` 导出每个连通岛为 OBJ 对象；导出保留 Habitat Y-up 世界坐标，导入 Blender 后不要再做轴向旋转。OBJ 是默认格式；可用 `--format ply` 导出 PLY，但需要在 Habitat-GS 环境安装 `trimesh`。
 
 编辑并导出碰撞 mesh 后，用 `bake` 重新烘焙 NavMesh。需指定现有 stage config 和项目配置 YAML；脚本会在临时目录中生成 stage config 副本，将 render/collision asset 指向编辑后的 mesh，烘焙参数沿用 `src/pipeline.py` 的设置规则。输出 NavMesh 必须与输入网格路径不同，建议写为新文件；验证无误后再手动替换场景 NavMesh。编辑 mesh 仅用于碰撞烘焙时，不要求保留材质或颜色。
 
 ```bash
-python scripts/convert_navmesh.py export <scene>/wanda.navmesh <scene>/wanda_navmesh.obj
-python scripts/convert_navmesh.py bake <scene>/wanda_navmesh_edited.obj \
+python scripts/scene/convert_navmesh.py export <scene>/wanda.navmesh <scene>/wanda_navmesh.obj
+python scripts/scene/convert_navmesh.py bake <scene>/wanda_navmesh_edited.obj \
   <scene>/wanda_edited.navmesh --stage-config <scene>/wanda.stage_config.json \
   --config configs/default.yaml
 ```
@@ -104,13 +104,13 @@ python scripts/convert_navmesh.py bake <scene>/wanda_navmesh_edited.obj \
 
 | 脚本 | 作用 | 典型用法 / 注意事项 |
 | --- | --- | --- |
-| `run_validation.sh` | 设置 Habitat-GS 所需的 Python、CUDA 动态库和线程环境，然后调用导航验证 CLI。支持单条、批量、NavMesh 烘焙、只刷新可视化等 CLI 参数。 | `bash scripts/run_validation.sh --config configs/default.yaml --single`。这是底层运行入口，不会自动生成批次 HTML。 |
-| `run_batch_50.sh` | 通用 50 条批次入口：检查配置、场景和 NavMesh，调用 `run_validation.sh` 生成数据，成功后调用 Python 汇总器生成 `summary.html`。 | `bash scripts/run_batch_50.sh <配置.yaml> <输出目录> <场景目录>`。可中断后续跑；汇总只在整批成功退出后执行。 |
-| `run_fullres_50.sh` | 兼容旧命令的全密度差速 50 条入口，默认选择 `configs/fullres-50.yaml` 和 `data/scene_fullres`，实际工作转交给 `run_batch_50.sh`。 | `bash scripts/run_fullres_50.sh [配置.yaml] [输出目录]`。新批次建议直接用通用入口，以便显式选择底盘和场景。 |
+| `run_validation.sh` | 设置 Habitat-GS 所需的 Python、CUDA 动态库和线程环境，然后调用导航验证 CLI。支持单条、批量、NavMesh 烘焙、只刷新可视化等 CLI 参数。 | `bash scripts/environment/run_validation.sh --config configs/default.yaml --single`。这是底层运行入口，不会自动生成批次 HTML。 |
+| `run_batch_50.sh` | 通用 50 条批次入口：检查配置、场景和 NavMesh，调用 `run_validation.sh` 生成数据，成功后调用 Python 汇总器生成 `summary.html`。 | `bash scripts/environment/run_batch_50.sh <配置.yaml> <输出目录> <场景目录>`。可中断后续跑；汇总只在整批成功退出后执行。 |
+| `run_fullres_50.sh` | 默认使用 `configs/fullres-50.yaml` 和 `data/scene_fullres` 生成全密度差速路线。 | `bash scripts/environment/run_fullres_50.sh [配置.yaml] [输出目录]`。需要指定其他底盘和场景时使用通用批次入口。 |
 | `build_habitat_gs.sh` | 在项目指定 Conda/CUDA 环境中，从 `third_party/habitat-gs` 构建并安装 Habitat-GS。 | 仅在首次搭建或需要重建 Habitat-GS 依赖时运行；会执行本地软件包安装，日常生成数据不需要运行。 |
-| `migrate_local_data.sh` | 将旧 `deployment/` 下列出的本地场景、日志和结果目录移动到 `data/`，并跳过目标位置已存在的项目。 | `bash scripts/migrate_local_data.sh [旧 deployment 目录]`。这是文件移动操作；运行前先检查源/目标目录及脚本列出的目录，不要用于生成数据。 |
+| `migrate_local_data.sh` | 将旧 `deployment/` 下列出的本地场景、日志和结果目录移动到 `data/`，并跳过目标位置已存在的项目。 | `bash scripts/environment/migrate_local_data.sh [旧 deployment 目录]`。这是文件移动操作；运行前先检查源/目标目录及脚本列出的目录，不要用于生成数据。 |
 
-场景准备和结果汇总本身目前由 Python 入口完成：`scripts/prepare_scene.py` 准备 Wanda 场景，`scripts/split_sanyapo_scene.py` 为 SanyaPo 做递归切分缓存，`scripts/summarize_results.py` 单独重建 HTML；这些 Python 入口没有额外的 `.sh` 包装脚本。
+场景准备和结果汇总本身目前由 Python 入口完成：`scripts/scene/prepare_scene.py` 准备 Wanda 场景，`scripts/scene/split_sanyapo_scene.py` 为 SanyaPo 做递归切分缓存，`scripts/tools/summarize_results.py` 单独重建 HTML；这些 Python 入口没有额外的 `.sh` 包装脚本。
 
 ### SanyaPo 切分规则与限制
 
@@ -135,7 +135,7 @@ Python 源码按你的目录要求直接放在 `src/`，没有额外的 `src/wan
 
 ## 输入与坐标
 
-原始数据不进入 Git。`scripts/prepare_scene.py` 对 mesh 和 Gaussian PLY 使用相同裁剪范围，并将源 Z-up 坐标 `(x,y,z)` 转为 Habitat Y-up `(x,z,-y)`。更多参数、验证产物、运动模型及已知限制见 [完整使用说明](docs/deployment.md)。图像颜色、叠加图和坐标轴含义见 [可视化说明](docs/visualization.md)。
+原始数据不进入 Git。`scripts/scene/prepare_scene.py` 对 mesh 和 Gaussian PLY 使用相同裁剪范围，并将源 Z-up 坐标 `(x,y,z)` 转为 Habitat Y-up `(x,z,-y)`。更多参数、验证产物、运动模型及已知限制见 [完整使用说明](docs/deployment.md)。图像颜色、叠加图和坐标轴含义见 [可视化说明](docs/visualization.md)。
 
 ## 运动生成
 

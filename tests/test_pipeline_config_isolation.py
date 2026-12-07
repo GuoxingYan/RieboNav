@@ -2,7 +2,7 @@
 
 import unittest
 
-from src.pipeline import _copy_route_config
+from src.generation.workflow import _copy_route_config
 
 
 class PipelineConfigIsolationTest(unittest.TestCase):
