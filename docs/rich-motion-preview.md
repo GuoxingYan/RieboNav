@@ -5,7 +5,7 @@
 ## 前置条件
 
 - 使用已安装项目运行依赖的 `cloudrobo-habitat-gs` Conda 环境。
-- `configs/fullres-5.yaml` 指向本机存在的场景目录、Gaussian/mesh 资源、`wanda.stage_config.json` 与 `wanda.navmesh`。
+- `configs/fullres-5.yaml` 指向本机存在的场景目录、Gaussian/mesh 资源、场景配置文件与 NavMesh。
 - 如果启用了采集轨迹先验，对应 `cameras.json` 必须存在并能投影到 NavMesh。
 - 输出只写入 Git 忽略的 `outputs/rich-motion-preview/`。
 
