@@ -1,3 +1,4 @@
+# 中文说明：定义导航障碍场景类型、标签规则和障碍物采样入口。
 """定义导航障碍场景类型、标签规则和障碍物采样入口。"""
 
 import math
@@ -21,6 +22,7 @@ TAG_ORDER = (
     "curved_trajectory_minor", "curved_trajectory_moderate", "curved_trajectory_major",
     "straight_forward", "straight_backward", "elevation_change",
     "obstacle_goal_bypass", "narrow_passage_detour", "edge_follow",
+    "narrow_passage_bypass",
     "near_obstacle_avoid",
 )
 
@@ -59,6 +61,18 @@ def merge_scenario_tag(tags, scenario, succeeded):
     return [tag for tag in TAG_ORDER if tag in merged]
 
 
+def narrow_passage_result_tag(obstacles):
+    """将规划期的窄路分类转换为最终通行或绕行标签。"""
+    if not obstacles:
+        return None
+    classification = obstacles[0].get("passage_classification")
+    if classification == "passable":
+        return "narrow_passage_detour"
+    if classification == "detour":
+        return "narrow_passage_bypass"
+    raise ValueError("窄路障碍缺少有效的 passage_classification")
+
+
 # 旧场景模块继续暴露沿边场景名称；障碍绕行由 navigation 组合规划能力注入。
 plan_edge_follow = build_edge_follow_scenario
 
@@ -70,6 +84,7 @@ __all__ = [
     "gate_is_passable",
     "glb_vertical_bounds",
     "merge_scenario_tag",
+    "narrow_passage_result_tag",
     "obj_vertical_bounds",
     "plan_edge_follow",
     "scaled_asset_transform",

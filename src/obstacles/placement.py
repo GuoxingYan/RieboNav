@@ -1,3 +1,4 @@
+# 中文说明：根据路线和场景规则采样静态障碍物位置及其渲染描述。
 """根据路线和场景规则采样障碍物位置及其渲染描述。"""
 
 import math
@@ -106,11 +107,17 @@ def scenario_obstacles(scenario, points, config, seed):
         return []
     if len(route) < 2:
         raise ValueError("生成障碍物至少需要两个路线点")
-    delta = route[-1, [0, 2]] - route[0, [0, 2]]
-    norm = float(np.linalg.norm(delta))
-    if norm <= 1e-8:
+    lengths = np.linalg.norm(np.diff(route[:, [0, 2]], axis=0), axis=1)
+    total_length = float(lengths.sum())
+    if total_length <= 1e-8:
         raise ValueError("路线水平长度为零，无法布置障碍物")
-    forward = delta / norm
+    fraction = float(settings.get("placement_fraction", 0.55))
+    target = np.clip(fraction, 0.0, 1.0) * total_length
+    segment_index = min(int(np.searchsorted(np.cumsum(lengths), target, side="right")),
+                        len(route) - 2)
+    tangent = route[segment_index + 1, [0, 2]] - route[segment_index, [0, 2]]
+    tangent /= max(float(np.linalg.norm(tangent)), 1e-12)
+    forward = tangent
     left = np.array([-forward[1], forward[0]])
     fraction = float(settings.get("placement_fraction", 0.55))
     center = point_at_route_fraction(route, fraction)
@@ -120,7 +127,6 @@ def scenario_obstacles(scenario, points, config, seed):
         raise ValueError("障碍代理半径必须是有限正数")
     if not math.isfinite(height) or height <= 0.4:
         raise ValueError("障碍代理高度必须大于 0.4 米")
-    offset = float(settings.get("gate_half_gap_m", 0.25))
     rng = np.random.default_rng(int(seed))
     positions = [center]
     if scenario == "obstacle_goal_bypass":
@@ -132,7 +138,30 @@ def scenario_obstacles(scenario, points, config, seed):
         lateral_offset = float(settings.get("near_obstacle_lateral_offset_m", 0.8))
         positions = [center + np.array([left[0], 0.0, left[1]]) * lateral_offset]
     elif scenario == "narrow_passage_detour":
-        lateral = np.array([left[0], 0.0, left[1]]) * offset
+        agent_width = float(config.get("navmesh", {}).get("agent_width_m", 0.75))
+        requested = str(settings.get("passage_classification", "random"))
+        legacy_gate = ("passage_classification" not in settings
+                       and "gate_half_gap_m" in settings)
+        if requested not in ("random", "passable", "detour", "scheduled"):
+            raise ValueError("passage_classification 必须是 random、passable、detour 或 scheduled")
+        if requested == "scheduled":
+            schedule = settings.get("passage_schedule", [])
+            batch_index = int(config.get("generation", {}).get("batch_index", 0))
+            if not schedule or any(item not in ("passable", "detour") for item in schedule):
+                raise ValueError("passage_schedule 必须是非空的 passable/detour 列表")
+            requested = str(schedule[batch_index % len(schedule)])
+        classification = requested if requested != "random" else (
+            "detour" if bool(rng.integers(0, 2)) else "passable")
+        if legacy_gate:
+            classification = "passable"
+            free_width = 2.0 * float(settings["gate_half_gap_m"])
+        elif classification == "detour":
+            free_width = rng.uniform(max(0.0, agent_width - 0.3), agent_width + 0.5)
+        else:
+            free_width = rng.uniform(agent_width + 0.5, agent_width + 2.0)
+        center_separation = (2.0 * float(settings["gate_half_gap_m"])
+                             if legacy_gate else free_width + 2.0 * radius)
+        lateral = np.array([left[0], 0.0, left[1]]) * (center_separation / 2.0)
         positions = [center - lateral, center + lateral]
 
     asset = _asset_path(settings, rng)
@@ -155,7 +184,18 @@ def scenario_obstacles(scenario, points, config, seed):
             "asset_path": asset, "asset_vertical_bounds_m": asset_bounds,
             "asset_extent_m": asset_extent, "asset_transform": asset_transform,
             "footprint_radius_m": radius,
+            **({"passage_clear_width_m": float(free_width),
+               "passage_classification": classification,
+               "passage_tag": ("narrow_passage_bypass" if classification == "detour"
+                               else "narrow_passage_detour")}
+               if scenario == "narrow_passage_detour" else {}),
         })
+    if scenario == "narrow_passage_detour":
+        actual_gap = float(np.linalg.norm(
+            np.asarray(positions[0][[0, 2]]) - np.asarray(positions[1][[0, 2]]))
+            - 2.0 * radius)
+        for descriptor in descriptors:
+            descriptor["actual_passage_clear_width_m"] = actual_gap
     return descriptors
 
 

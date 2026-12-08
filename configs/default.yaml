@@ -74,7 +74,7 @@ motion:
   # rich 模式按实际逐帧移动累计路程约束输出轨迹（米）。
   min_generated_route_length_m: 50.0
   max_generated_route_length_m: 100.0
-  linear_speed_mps: 3.0
+  linear_speed_mps: 1.0
   # 朝向调整的最大角速度（弧度/秒），相邻输出帧的 yaw 变化不会超过此上限。
   angular_speed_radps: 1.2
   # 最大线加速度（米/秒²）；控制起步和重新加速的平滑程度。
@@ -143,6 +143,9 @@ navigation_scenarios:
   proxy_radius_m: 0.35
   proxy_height_m: 1.0
   gate_half_gap_m: 0.25
+  # 窄路类别：random 随机；passable 生成可通行门洞；detour 生成必须绕行门洞；scheduled 按批次轮换。
+  passage_classification: random
+  passage_schedule: [passable, detour]
   trigger_distance_m: 2.0
   safety_margin_m: 0.25
   trajectory_smoothing_margin_m: 0.7

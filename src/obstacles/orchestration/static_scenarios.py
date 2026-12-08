@@ -1,8 +1,25 @@
+# 中文说明：编排静态障碍物绕行与沿 NavMesh 边界行驶场景。
 """编排静态障碍物绕行与沿 NavMesh 边界行驶场景。"""
 
 import math
 
 import numpy as np
+
+
+def _route_obstacles_are_clear(route, obstacle_values, spacing_m=0.05):
+    """密集检查完整路线是否始终位于障碍物膨胀安全半径之外。"""
+    route = np.asarray(route, dtype=np.float64)
+    values = np.asarray(obstacle_values, dtype=np.float64).reshape(-1, 4)
+    for first, second in zip(route[:-1], route[1:]):
+        count = max(1, int(math.ceil(np.linalg.norm(
+            second[[0, 2]] - first[[0, 2]]) / spacing_m)))
+        samples = np.linspace(first, second, count + 1)
+        if len(values) and np.any(
+                np.linalg.norm(samples[:, None, [0, 2]]
+                               - values[None, :, [0, 2]], axis=2)
+                <= values[None, :, 3]):
+            return False
+    return True
 
 
 def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner):
@@ -26,8 +43,11 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
         gap = float(np.linalg.norm(np.asarray(obstacles[0]["center"])[[0, 2]]
                                    - np.asarray(obstacles[1]["center"])[[0, 2]]))
         free_gap = gap - float(obstacles[0]["radius_m"]) - float(obstacles[1]["radius_m"])
-        if gate_is_passable(free_gap, config["navmesh"]["agent_width_m"],
-                            settings.get("safety_margin_m", 0.25)):
+        passable = (obstacles[0].get("passage_classification") == "passable"
+                    if obstacles[0].get("passage_classification")
+                    else gate_is_passable(free_gap, config["navmesh"]["agent_width_m"],
+                                          settings.get("safety_margin_m", 0.25)))
+        if passable:
             for item in requested_obstacles:
                 item["triggered"] = False
             return route, requested_obstacles
@@ -36,22 +56,25 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
     cumulative = np.concatenate(([0.0], np.cumsum(np.linalg.norm(
         np.diff(route[:, [0, 2]], axis=0), axis=1))))
     projections = []
-    for center in centers:
+    approach = float(settings.get("detour_approach_m", 0.75))
+    for item, center in zip(obstacles, centers):
         best = (math.inf, 0.0)
+        nearby = []
         for index, (first, second) in enumerate(zip(route[:-1], route[1:])):
             delta = second[[0, 2]] - first[[0, 2]]
             ratio = float(np.clip(np.dot(center[[0, 2]] - first[[0, 2]], delta)
                                   / max(float(np.dot(delta, delta)), 1e-12), 0.0, 1.0))
             projected = first[[0, 2]] + ratio * delta
             distance = float(np.linalg.norm(center[[0, 2]] - projected))
+            station = cumulative[index] + ratio * float(np.linalg.norm(delta))
+            if distance <= float(item["radius_m"]) + safe_radius + smoothing_margin + approach:
+                nearby.append(station)
             if distance < best[0]:
-                segment_length = float(np.linalg.norm(delta))
-                best = (distance, cumulative[index] + ratio * segment_length)
-        projections.append(best[1])
-    center_distance = float(np.mean(projections))
+                best = (distance, station)
+        projections.extend(nearby or [best[1]])
     local_extent = safe_radius + float(settings.get("detour_approach_m", 0.75))
-    start_distance = max(0.0, center_distance - local_extent)
-    end_distance = min(float(cumulative[-1]), center_distance + local_extent)
+    start_distance = max(0.0, min(projections) - local_extent)
+    end_distance = min(float(cumulative[-1]), max(projections) + local_extent)
     if end_distance - start_distance < resolution * 2:
         raise RuntimeError("障碍附近的路线长度不足，无法构造局部绕行段")
 
@@ -79,11 +102,18 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
                          if distance < start_distance], dtype=np.float32).reshape(-1, 3)
     suffix = np.asarray([point for point, distance in zip(route, cumulative)
                          if distance > end_distance], dtype=np.float32).reshape(-1, 3)
+    obstacle_constraints = np.asarray([
+        list(item["center"]) + [float(item["radius_m"]) + safe_radius
+                                 + smoothing_margin]
+        for item in obstacles], dtype=np.float64)
     route = np.vstack([prefix, obstacle_route, suffix]).astype(np.float32)
+    if not _route_obstacles_are_clear(route, obstacle_constraints):
+        raise RuntimeError("拼接后的完整绕行路线未满足障碍物净距")
     for item in obstacles:
         item["trajectory_smoothing_margin_m"] = smoothing_margin
         item["planning_clearance_radius_m"] = (
             float(item["radius_m"]) + safe_radius + smoothing_margin)
+        item["detour_search_attempts"] = 1
     return route, requested_obstacles
 
 

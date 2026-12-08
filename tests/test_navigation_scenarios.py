@@ -1,3 +1,4 @@
+# 中文说明：验证导航场景选择、窄路分类、门洞通行判断和障碍几何尺寸解析。
 """验证导航场景选择、门洞通行判断和 GLB 几何尺寸解析。"""
 
 import json
@@ -7,7 +8,8 @@ import numpy as np
 import tempfile
 from pathlib import Path
 
-from src.obstacles.scenarios import choose_scenario, gate_is_passable, merge_scenario_tag
+from src.obstacles.scenarios import (choose_scenario, gate_is_passable,
+                                     merge_scenario_tag, narrow_passage_result_tag)
 from src.obstacles.asset_geometry import glb_vertical_bounds, scaled_asset_transform, obj_vertical_bounds
 from src.navigation.avoidance import plan_around_obstacles
 from src.obstacles.orchestration import build_edge_follow_scenario
@@ -31,6 +33,13 @@ class NavigationScenarioTest(unittest.TestCase):
         tags = merge_scenario_tag(["near_obstacle_avoid", "straight_forward"],
                                   "near_obstacle_avoid", True)
         self.assertEqual(tags, ["straight_forward", "near_obstacle_avoid"])
+
+    def test_narrow_passage_detour_uses_bypass_result_tag(self):
+        """规划期窄门绕行结果必须使用 narrow_passage_bypass 标签。"""
+        self.assertEqual(narrow_passage_result_tag([
+            {"passage_classification": "detour"}]), "narrow_passage_bypass")
+        self.assertEqual(narrow_passage_result_tag([
+            {"passage_classification": "passable"}]), "narrow_passage_detour")
 
     def test_gate_requires_agent_width_and_clearance(self):
         """门洞只有宽于代理宽度与安全净距总和才可通行。"""
@@ -91,6 +100,22 @@ class NavigationScenarioTest(unittest.TestCase):
         self.assertEqual(len(obstacles), 2)
         self.assertEqual(sorted(item["center"][0] for item in obstacles), [-0.4, 0.4])
         self.assertTrue(all(item["triggered"] for item in obstacles))
+
+    def test_narrow_passage_samples_passable_and_detour_width_bands(self):
+        """窄路门洞按本体宽度分别采样通行和绕行区间。"""
+        route = [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]
+        base = {"navmesh": {"agent_width_m": 0.75},
+                "navigation_scenarios": {"trigger_distance_m": 2.0,
+                                          "passage_classification": "detour"}}
+        detour = scenario_obstacles("narrow_passage_detour", route, base, 3)
+        base["navigation_scenarios"]["passage_classification"] = "passable"
+        passable = scenario_obstacles("narrow_passage_detour", route, base, 3)
+        self.assertEqual(detour[0]["passage_classification"], "detour")
+        self.assertEqual(passable[0]["passage_classification"], "passable")
+        self.assertGreaterEqual(detour[0]["actual_passage_clear_width_m"], 0.45)
+        self.assertLess(detour[0]["actual_passage_clear_width_m"], 1.25)
+        self.assertGreaterEqual(passable[0]["actual_passage_clear_width_m"], 1.25)
+        self.assertLess(passable[0]["actual_passage_clear_width_m"], 2.75)
 
     def test_goal_obstacle_uses_cumulative_route_fraction(self):
         """目标前障碍按累计行程百分比布置而非端点直线插值。"""

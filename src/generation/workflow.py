@@ -1,3 +1,4 @@
+# 中文说明：按配置协调单路线 NavMesh、导航、渲染和产物写出。
 """按配置协调单路线 NavMesh、导航、渲染和产物写出。"""
 import copy
 import json
@@ -23,7 +24,8 @@ from src.visualization import (topdown_plots, save_gaussian_navmesh_overlay,
                             render_ground_sliced_gaussian_topdown)
 from src.navigation.avoidance import plan_around_synthetic_obstacle
 from src.obstacles.scenarios import (SCENARIO_TAGS, choose_scenario,
-                                      merge_scenario_tag, scenario_obstacles)
+                                      merge_scenario_tag, narrow_passage_result_tag,
+                                      scenario_obstacles)
 from src.navigation.avoidance import plan_around_obstacles
 from src.obstacles.orchestration import build_edge_follow_scenario
 from src.recording.manifest import build_route_manifest, write_json_atomic
@@ -206,9 +208,14 @@ def _run_route_impl(args, config, render_sim=None):
     trajectory_tags = classify_trajectory_tags(
         frames, (motion_diagnostics or {}).get("motion_events"),
         config["navmesh"].get("elevation_change_threshold_m", 0.15))
+    scenario_tag = (narrow_passage_result_tag(scenario_obstacles_data)
+                    if scenario == "narrow_passage_detour" and scenario_obstacles_data
+                    else scenario)
     scenario_tag_applied = scenario == "edge_follow" or any(
         item.get("triggered") for item in scenario_obstacles_data)
-    trajectory_tags = merge_scenario_tag(trajectory_tags, scenario,
+    if scenario == "narrow_passage_detour" and scenario_obstacles_data:
+        scenario_tag_applied = True
+    trajectory_tags = merge_scenario_tag(trajectory_tags, scenario_tag,
                                          scenario_tag_applied)
     if generation_profile == "rich":
         final_motion_length = float(sum(np.linalg.norm(
@@ -330,6 +337,7 @@ def _run_route_impl(args, config, render_sim=None):
     report["synthetic_obstacle"] = obstacle
     report["navigation_scenario"] = {
         "type": scenario,
+        "result_tag": scenario_tag if scenario == "narrow_passage_detour" else scenario,
         "tag_applied": scenario_tag_applied,
         "seed": int(config["navigation"]["seed"]),
         "obstacles": scenario_obstacles_data,
