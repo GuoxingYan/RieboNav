@@ -68,7 +68,7 @@ def narrow_passage_result_tag(obstacles):
     classification = obstacles[0].get("passage_classification")
     if classification == "passable":
         return "narrow_passage_detour"
-    if classification == "detour":
+    if classification == "bypass":
         return "narrow_passage_bypass"
     raise ValueError("窄路障碍缺少有效的 passage_classification")
 

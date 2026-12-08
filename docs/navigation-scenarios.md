@@ -7,7 +7,7 @@
 ## 设计
 
 - `navigation_scenarios.enabled` 默认关闭；启用后可用固定类型或按权重随机抽样，随机数由路线 seed 决定。
-- `obstacle_goal_bypass` 在目标前放置一个代理；`near_obstacle_avoid` 在路线近侧放置一个代理；`narrow_passage_detour` 沿路线两侧放置一对代理，并按本体宽度和安全净距判断门洞可否通过。
+- `obstacle_goal_bypass` 在目标前放置一个代理；`near_obstacle_avoid` 在路线近侧放置一个代理；`narrow_passage_detour` 是双障碍窄路场景类型。该场景的规划分类只有 `passable` 和 `bypass`：前者最终标签为 `narrow_passage_detour`，后者最终标签为 `narrow_passage_bypass`。
 - 代理参与 NavMesh A* 重新规划。可见 OBJ/GLB 资产只负责渲染；OBJ 按配置的单位换算和 Y-up 轴解释，按模型包围盒校准缩放并落地。
 - `edge_follow` 从当前 NavMesh 连通岛的边界提取路径并向内偏移指定距离，作为整条路线模式；无法构造合法边界路线时失败，不回退成普通路线。
 - 场景 tag 只有在场景成功应用后才写入轨迹 tag。验证报告记录场景类型、资产、代理尺寸、净距和采样 seed。

@@ -37,7 +37,7 @@ class NavigationScenarioTest(unittest.TestCase):
     def test_narrow_passage_detour_uses_bypass_result_tag(self):
         """规划期窄门绕行结果必须使用 narrow_passage_bypass 标签。"""
         self.assertEqual(narrow_passage_result_tag([
-            {"passage_classification": "detour"}]), "narrow_passage_bypass")
+            {"passage_classification": "bypass"}]), "narrow_passage_bypass")
         self.assertEqual(narrow_passage_result_tag([
             {"passage_classification": "passable"}]), "narrow_passage_detour")
 
@@ -95,10 +95,13 @@ class NavigationScenarioTest(unittest.TestCase):
         points = [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]
         obstacles = scenario_obstacles(
             "narrow_passage_detour", points,
-            {"navigation_scenarios": {"gate_half_gap_m": 0.4,
+            {"navmesh": {"agent_width_m": 0.75},
+             "navigation_scenarios": {"passage_classification": "bypass",
                                       "trigger_distance_m": 2.0}}, 11)
         self.assertEqual(len(obstacles), 2)
-        self.assertEqual(sorted(item["center"][0] for item in obstacles), [-0.4, 0.4])
+        self.assertEqual(obstacles[0]["passage_classification"], "bypass")
+        self.assertGreaterEqual(obstacles[0]["actual_passage_clear_width_m"], 0.45)
+        self.assertLess(obstacles[0]["actual_passage_clear_width_m"], 1.25)
         self.assertTrue(all(item["triggered"] for item in obstacles))
 
     def test_narrow_passage_samples_passable_and_detour_width_bands(self):
@@ -106,11 +109,11 @@ class NavigationScenarioTest(unittest.TestCase):
         route = [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]
         base = {"navmesh": {"agent_width_m": 0.75},
                 "navigation_scenarios": {"trigger_distance_m": 2.0,
-                                          "passage_classification": "detour"}}
+                                          "passage_classification": "bypass"}}
         detour = scenario_obstacles("narrow_passage_detour", route, base, 3)
         base["navigation_scenarios"]["passage_classification"] = "passable"
         passable = scenario_obstacles("narrow_passage_detour", route, base, 3)
-        self.assertEqual(detour[0]["passage_classification"], "detour")
+        self.assertEqual(detour[0]["passage_classification"], "bypass")
         self.assertEqual(passable[0]["passage_classification"], "passable")
         self.assertGreaterEqual(detour[0]["actual_passage_clear_width_m"], 0.45)
         self.assertLess(detour[0]["actual_passage_clear_width_m"], 1.25)
@@ -142,7 +145,7 @@ class NavigationScenarioTest(unittest.TestCase):
         """间隙足以通过本体与两侧净距时不触发重规划。"""
         points = [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]
         config = {"navmesh": {"agent_width_m": 0.5},
-                  "navigation_scenarios": {"gate_half_gap_m": 1.2,
+                  "navigation_scenarios": {"passage_classification": "passable",
                       "safety_margin_m": 0.1}}
         from src.navigation.avoidance import plan_around_obstacles
 

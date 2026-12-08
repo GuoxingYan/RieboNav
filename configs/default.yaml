@@ -142,10 +142,9 @@ navigation_scenarios:
   placement_jitter_m: 0.1
   proxy_radius_m: 0.35
   proxy_height_m: 1.0
-  gate_half_gap_m: 0.25
-  # 窄路类别：random 随机；passable 生成可通行门洞；detour 生成必须绕行门洞；scheduled 按批次轮换。
+  # 窄路类别：random 随机；passable 生成可通行门洞；bypass 生成必须绕行门洞；scheduled 按批次轮换。
   passage_classification: random
-  passage_schedule: [passable, detour]
+  passage_schedule: [passable, bypass]
   trigger_distance_m: 2.0
   safety_margin_m: 0.25
   trajectory_smoothing_margin_m: 0.7

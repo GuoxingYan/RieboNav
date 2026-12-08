@@ -43,10 +43,7 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
         gap = float(np.linalg.norm(np.asarray(obstacles[0]["center"])[[0, 2]]
                                    - np.asarray(obstacles[1]["center"])[[0, 2]]))
         free_gap = gap - float(obstacles[0]["radius_m"]) - float(obstacles[1]["radius_m"])
-        passable = (obstacles[0].get("passage_classification") == "passable"
-                    if obstacles[0].get("passage_classification")
-                    else gate_is_passable(free_gap, config["navmesh"]["agent_width_m"],
-                                          settings.get("safety_margin_m", 0.25)))
+        passable = obstacles[0].get("passage_classification") == "passable"
         if passable:
             for item in requested_obstacles:
                 item["triggered"] = False

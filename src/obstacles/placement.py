@@ -140,27 +140,21 @@ def scenario_obstacles(scenario, points, config, seed):
     elif scenario == "narrow_passage_detour":
         agent_width = float(config.get("navmesh", {}).get("agent_width_m", 0.75))
         requested = str(settings.get("passage_classification", "random"))
-        legacy_gate = ("passage_classification" not in settings
-                       and "gate_half_gap_m" in settings)
-        if requested not in ("random", "passable", "detour", "scheduled"):
-            raise ValueError("passage_classification 必须是 random、passable、detour 或 scheduled")
+        if requested not in ("random", "passable", "bypass", "scheduled"):
+            raise ValueError("passage_classification 必须是 random、passable、bypass 或 scheduled")
         if requested == "scheduled":
             schedule = settings.get("passage_schedule", [])
             batch_index = int(config.get("generation", {}).get("batch_index", 0))
-            if not schedule or any(item not in ("passable", "detour") for item in schedule):
-                raise ValueError("passage_schedule 必须是非空的 passable/detour 列表")
+            if not schedule or any(item not in ("passable", "bypass") for item in schedule):
+                raise ValueError("passage_schedule 必须是非空的 passable/bypass 列表")
             requested = str(schedule[batch_index % len(schedule)])
         classification = requested if requested != "random" else (
-            "detour" if bool(rng.integers(0, 2)) else "passable")
-        if legacy_gate:
-            classification = "passable"
-            free_width = 2.0 * float(settings["gate_half_gap_m"])
-        elif classification == "detour":
+            "bypass" if bool(rng.integers(0, 2)) else "passable")
+        if classification == "bypass":
             free_width = rng.uniform(max(0.0, agent_width - 0.3), agent_width + 0.5)
         else:
             free_width = rng.uniform(agent_width + 0.5, agent_width + 2.0)
-        center_separation = (2.0 * float(settings["gate_half_gap_m"])
-                             if legacy_gate else free_width + 2.0 * radius)
+        center_separation = free_width + 2.0 * radius
         lateral = np.array([left[0], 0.0, left[1]]) * (center_separation / 2.0)
         positions = [center - lateral, center + lateral]
 
@@ -186,7 +180,7 @@ def scenario_obstacles(scenario, points, config, seed):
             "footprint_radius_m": radius,
             **({"passage_clear_width_m": float(free_width),
                "passage_classification": classification,
-               "passage_tag": ("narrow_passage_bypass" if classification == "detour"
+               "passage_tag": ("narrow_passage_bypass" if classification == "bypass"
                                else "narrow_passage_detour")}
                if scenario == "narrow_passage_detour" else {}),
         })
