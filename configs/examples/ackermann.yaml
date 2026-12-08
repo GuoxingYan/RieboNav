@@ -67,11 +67,14 @@ motion:
   max_lateral_acceleration_mps2: 1.0
   # clothoid 几何积分、平滑和 NavMesh 检查的空间间隔（米）。
   curve_sample_spacing_m: 0.05
-  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  # 是否平滑 NavMesh 折线路径；rich 模式只平滑动作间及终点连接，不简化 S 型动作本身。
+  # 平滑曲线必须通过 NavMesh 可行区检查，越界时拒绝该候选路线。
   smooth_navmesh_corners: true
   # rich 模式按实际逐帧移动累计路程约束输出轨迹（米）。
   min_generated_route_length_m: 50.0
+  # rich 轨迹的最长累计移动距离（米）。
   max_generated_route_length_m: 100.0
+  # 机器人前进线速度上限（米/秒）。
   linear_speed_mps: 3.0
   # 朝向调整的最大角速度（弧度/秒），相邻输出帧的 yaw 变化不会超过此上限。
   angular_speed_radps: 1.2
@@ -85,15 +88,23 @@ motion:
   camera_height_m: 1.5
   # 动作原语几何参数；方向和位置仍须通过真实 NavMesh 与采集轨迹先验验证。
   actions:
+    # 圆弧和复合动作的基础曲线半径（米）。
     curve_radius_m: 1.2
+    # S 型动作单侧转向角（度）。
     s_curve_angle_deg: 55.0
+    # 切向曲线动作的转向角（度）。
     tangent_curve_angle_deg: 70.0
+    # 盲端路线的最短探测距离（米）。
     dead_end_min_length_m: 8.0
+    # 盲端路线的最长探测距离（米）。
     dead_end_max_length_m: 20.0
+    # 盲端前向探测的采样间隔（米）。
     dead_end_probe_spacing_m: 0.5
+    # 到达盲端后的等待时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
     tangent_connector_probability: 0.70
+    # 动作路线达到最短距离前，最多尝试添加连接段的次数。
     route_extension_attempts: 40
 
 # 临时动态障碍物避障演示；关闭时完全使用原始 NavMesh 路径。

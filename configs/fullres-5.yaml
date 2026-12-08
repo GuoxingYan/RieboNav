@@ -60,12 +60,18 @@ motion:
   generation_profile: rich
   # 底盘运动学：差速允许低速原地调向；Ackermann 额外受最小转弯半径约束。
   model: differential_drive
+  # 连接路线允许的最小转弯半径（米）。
   minimum_turn_radius_m: 0.3
+  # 转弯时允许的最大横向加速度（米/秒²）。
   max_lateral_acceleration_mps2: 1.0
+  # 曲线生成、重采样及 NavMesh 检查使用的空间间隔（米）。
   curve_sample_spacing_m: 0.05
-  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  # 是否平滑 NavMesh 折线路径；rich 模式只平滑动作间及终点连接，不简化 S 型动作本身。
+  # 平滑曲线必须通过 NavMesh 可行区检查，越界时拒绝该候选路线。
   smooth_navmesh_corners: true
+  # rich 轨迹的最短累计移动距离（米）。
   min_generated_route_length_m: 50.0
+  # rich 轨迹的最长累计移动距离（米）。
   max_generated_route_length_m: 100.0
   # 代理沿最短路径的最大前进速度（米/秒），会受 NavMesh try_step 约束。
   linear_speed_mps: 3.0
@@ -79,16 +85,25 @@ motion:
   fps: 10
   # RGB 相机安装高度（米），相对于代理地面位置。
   camera_height_m: 1.5
+  # rich 动作模板的几何参数。
   actions:
+    # 圆弧和复合动作的基础曲线半径（米）。
     curve_radius_m: 0.3
+    # S 型动作单侧转向角（度）。
     s_curve_angle_deg: 55.0
+    # 切向曲线动作的转向角（度）。
     tangent_curve_angle_deg: 70.0
+    # 盲端路线的最短探测距离（米）。
     dead_end_min_length_m: 8.0
+    # 盲端路线的最长探测距离（米）。
     dead_end_max_length_m: 20.0
+    # 盲端前向探测的采样间隔（米）。
     dead_end_probe_spacing_m: 0.5
+    # 到达盲端后的等待时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
     tangent_connector_probability: 0.35
+    # 动作路线达到最短距离前，最多尝试添加连接段的次数。
     route_extension_attempts: 40
 
 avoidance:
@@ -174,7 +189,9 @@ generation:
   trajectory_count: 5
   # mixed 批次同时包含单动作与组合动作；默认以组合动作丰富行为覆盖。
   composition_mode: mixed
+  # mixed 批次中组合动作路线的目标比例。
   composite_fraction: 0.70
+  # 每个动作幅度等级允许的最大生成尝试次数。
   action_attempts_per_scale: 20
 
 # 俯视图绘制参数，改变外观不会改变碰撞几何或导航结果。

@@ -95,6 +95,9 @@ def append_capture_goal(pathfinder, points, config, seed):
         raise RuntimeError("无法将丰富轨迹连接到 5 m 采集轨迹缓冲内的采集点终点")
     goal, connector = selected
     connector_points = np.asarray(connector.points, dtype=np.float32)
+    if config["motion"].get("smooth_navmesh_corners", True):
+        connector_points = _smooth_navmesh_connector(
+            pathfinder, connector_points, config).astype(np.float32)
     combined = np.vstack([route, connector_points[1:]])
     return combined.astype(np.float32), connector_points
 
@@ -840,9 +843,11 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
 
 
 def build_motion(pathfinder, points, config):
-    """按配置先在 NavMesh 内平滑拐角，再生成对应底盘的逐帧运动。"""
-    if config.get("motion", {}).get("smooth_navmesh_corners", True):
+    """为旧式 NavMesh 折线路线按配置平滑拐角，再生成逐帧运动。"""
+    motion = config.get("motion", {})
+    if (motion.get("generation_profile", "rich") == "legacy"
+            and motion.get("smooth_navmesh_corners", True)):
         points = _smooth_navmesh_connector(pathfinder, points, config)
-    if config.get("motion", {}).get("generation_profile", "rich") == "legacy":
+    if motion.get("generation_profile", "rich") == "legacy":
         return _legacy_build_motion(pathfinder, points, config)
     return time_parameterize_path(points, config)

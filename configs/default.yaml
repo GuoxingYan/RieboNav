@@ -71,11 +71,14 @@ motion:
   max_lateral_acceleration_mps2: 1.0
   # clothoid 几何积分、平滑和 NavMesh 检查的空间间隔（米）。
   curve_sample_spacing_m: 0.05
-  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  # 是否平滑 NavMesh 折线路径；rich 模式只平滑动作间及终点连接，不简化 S 型动作本身。
+  # 平滑曲线必须通过 NavMesh 可行区检查，越界时拒绝该候选路线。
   smooth_navmesh_corners: true
   # rich 模式按实际逐帧移动累计路程约束输出轨迹（米）。
   min_generated_route_length_m: 50.0
+  # rich 模式按实际逐帧移动累计路程允许的最大值（米）。
   max_generated_route_length_m: 100.0
+  # 机器人前进线速度上限（米/秒）。
   linear_speed_mps: 1.0
   # 朝向调整的最大角速度（弧度/秒），相邻输出帧的 yaw 变化不会超过此上限。
   angular_speed_radps: 1.2
@@ -89,15 +92,23 @@ motion:
   camera_height_m: 1.5
   # 动作原语几何参数；方向和位置仍须通过真实 NavMesh 与采集轨迹先验验证。
   actions:
+    # 圆弧及复合动作使用的基础曲线半径（米）。
     curve_radius_m: 0.3
+    # S 型动作单侧转向角（度）。
     s_curve_angle_deg: 55.0
+    # 切向曲线动作的转向角（度）。
     tangent_curve_angle_deg: 70.0
+    # 盲端探测允许的最短长度（米）。
     dead_end_min_length_m: 8.0
+    # 盲端探测允许的最长长度（米）。
     dead_end_max_length_m: 20.0
+    # 盲端前向探测的采样间隔（米）。
     dead_end_probe_spacing_m: 0.5
+    # 机器人在盲端停留时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
     tangent_connector_probability: 0.35
+    # 每条路线最多尝试增加连接路段的次数。
     route_extension_attempts: 40
 
 # 临时动态障碍物避障演示；关闭时完全使用原始 NavMesh 路径。
@@ -125,37 +136,67 @@ avoidance:
 
 # 可选的静态障碍导航场景；默认关闭以保持既有批次生成行为。
 navigation_scenarios:
+  # 是否启用静态障碍场景生成及避障规划。
   enabled: false
+  # fixed 使用固定类型；weighted_random 按权重抽取场景。
   mode: weighted_random
+  # 固定场景标签；仅 mode=fixed 时读取。
   fixed_type: null
+  # 各静态障碍场景的抽取权重；数值越大越容易被选中。
   weights:
+    # 在目标附近放置障碍并规划绕行的权重。
     obstacle_goal_bypass: 1.0
+    # 放置双障碍窄路并按门洞宽度判定通行或绕行的权重。
     narrow_passage_detour: 1.0
+    # 沿 NavMesh 可行区域边缘生成路线的权重。
     edge_follow: 1.0
+    # 在原路线附近放置障碍并规划绕行的权重。
     near_obstacle_avoid: 1.0
+  # 静态障碍模型资源目录，相对路径以项目根目录为基准。
   asset_directory: data/CloudRoboNavigationObstacles
+  # 静态障碍资源文件格式。
   asset_format: obj
+  # 将资源坐标单位换算为米的比例。
   asset_units_to_meters: 1.0
+  # 可选的障碍资源文件路径；为空时按场景类型自动选择。
   asset_path: null
+  # 沿原路线累计长度选择障碍物位置的比例。
   placement_fraction: 0.55
+  # 目标绕行障碍在路线长度上的放置比例。
   goal_obstacle_fraction: 0.85
+  # 近路线障碍在路线长度上的放置比例。
   near_obstacle_fraction: 0.45
+  # 近路线障碍相对路线中心线的横向偏移（米）。
   near_obstacle_lateral_offset_m: 0.8
+  # 障碍物放置位置的随机扰动上限（米）。
   placement_jitter_m: 0.1
+  # 程序化障碍代理的平面半径（米）。
   proxy_radius_m: 0.35
+  # 程序化障碍代理的高度（米）。
   proxy_height_m: 1.0
   # 窄路类别：random 随机；passable 生成可通行门洞；bypass 生成必须绕行门洞；scheduled 按批次轮换。
   passage_classification: random
+  # passage_classification=scheduled 时使用的类别轮换顺序。
   passage_schedule: [passable, bypass]
+  # 原路线进入障碍物影响范围时触发局部绕行的距离（米）。
   trigger_distance_m: 2.0
+  # 在机器人半宽之外额外要求的障碍安全净距（米）。
   safety_margin_m: 0.25
+  # 局部绕行路线平滑时额外预留的障碍净距（米）。
   trajectory_smoothing_margin_m: 0.7
+  # 障碍物绕行 A* 网格分辨率（米）。
   grid_resolution_m: 0.15
+  # A* 相对原路线两侧的最大搜索走廊宽度（米）。
   corridor_width_m: 4.0
+  # 每次 A* 绕行最多扩展的网格单元数。
   max_search_cells: 250000
+  # 障碍物前后用于构造局部绕行连接段的接近距离（米）。
   detour_approach_m: 0.75
+  # edge_follow 路线与 NavMesh 边界保持的间距（米）。
   edge_distance_m: 0.6
+  # edge_follow 边界路线的采样间距（米）。
   edge_sample_spacing_m: 0.5
+  # 障碍净距不足时最多增加平滑余量并重规划的次数。
   max_clearance_replans: 5
 
 camera:
