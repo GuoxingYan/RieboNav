@@ -67,6 +67,7 @@ bash scripts/environment/run_batch_50.sh \
 - [部署与运行说明](docs/deployment.md)：环境、场景准备、常用运行方式和输出内容。
 - [静态障碍导航场景](docs/navigation-scenarios.md)：障碍场景类型、窄路分类与标签。
 - [动态行人与避障数据生成](docs/dynamic-pedestrian-pipeline.md)：行人数据输入和生成流程。
+- [动态行人验证记录](docs/dynamic-pedestrians.md)与[动态避障实验记录](docs/dynamic-avoidance.md)：历史验证条件、结果和限制。
 - [轨迹数据格式与标签规范](docs/pose-schema.md)：位姿、视频和轨迹标签格式。
 - [可视化结果判读](docs/visualization.md)：路线图、场景图和坐标显示。
 - [MCAP 编码基准](docs/mcap-benchmark.md)：编码格式与存储对比。

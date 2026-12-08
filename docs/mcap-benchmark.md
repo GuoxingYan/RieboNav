@@ -4,8 +4,8 @@
 
 ## 输入要求
 
-- 源 MCAP 包含 `/camera/rgb` 和 `/camera/depth` ROS2 Image topic。
-- RGB 编码为 `rgb8`，深度编码为 `32FC1`，并且两者存在相同时间戳的帧。
+- 源 MCAP 包含 `/camera/rgb` 和 `/camera/depth` ROS 2 Image topic；该基准入口要求 RGB 为未压缩 `rgb8`，深度为 `32FC1`，且两者存在相同时间戳的帧。
+- 深度原始帧编码为 `32FC1`；工具只使用 RGB 与深度时间戳相同的帧。
 - H.264 检查需要系统 `ffmpeg`；Python 环境需安装 `mcap`、`mcap-ros2-support`、NumPy、Pillow 及项目运行依赖。
 
 ## 运行
@@ -13,7 +13,7 @@
 默认输入为 `outputs/mcap-50/route_0003/trajectory_route_0003.mcap`，结果写入 Git 忽略的 `outputs/mcap-benchmark/`：
 
 ```bash
-cd /data/projects/CloudRobo
+cd /data/projects/RieboNav
 PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
   scripts/tools/benchmark_mcap.py
 ```

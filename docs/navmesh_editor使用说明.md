@@ -1,6 +1,6 @@
 # NavMesh Editor 使用说明
 
-本文说明本地 `habitat-gs/web_tools/navmesh_editor` 工具的用途、启动方式和编辑流程。
+本文说明 Habitat-GS 附带的 NavMesh Editor 用途、启动方式和编辑流程。编辑器源码位于本机 `habitat-gs/web_tools/navmesh_editor/`，该 `habitat-gs/` 目录被 Git 忽略，不属于 RieboNav 仓库；使用前需要在本机准备 Habitat-GS 源码以及 Flask、NumPy 和 Habitat-Sim 运行环境。
 
 ## 先说明一个关键点
 
@@ -17,15 +17,17 @@
 
 ## 启动工具
 
-在 `habitat-gs` 环境中执行：
+从 RieboNav 本机的 Habitat-GS checkout 中启动：
 
 ```bash
-cd /data/projects/CloudRobo/habitat-gs
-conda activate habitat-gs
+cd /data/projects/RieboNav/habitat-gs
+conda activate cloudrobo-habitat-gs
 python web_tools/navmesh_editor/server.py \
   --port 8080 \
   --gs-dir /你的场景目录
 ```
+
+服务端 Python 需要 Flask 和 NumPy；执行 NavMesh 烘焙的 worker 还需要 Habitat-Sim。若 Habitat-Sim 位于其他 Python 环境，可通过 `--habitat-python` 指定解释器。
 
 如果希望加载已有 NavMesh 时，初始蓝色轮廓尽量贴近绿色 NavMesh，可以使用高保真参数：
 
@@ -148,12 +150,13 @@ ssh -L 8080:localhost:8080 user@remote-host
 
 一般情况下可以先使用默认值。若希望机器人与墙体保持更大距离，应保留正的 `radius`，例如 `0.25` 或 `0.4`；若希望结果尽可能贴合手绘边界，可先将 `radius` 设为 `0`。
 
-## 与 CloudRobo 配合使用
+## 与 RieboNav 配合使用
 
-修改完成后，运行 CloudRobo 时应确认配置中不要再次覆盖 NavMesh：
+修改完成后，运行 RieboNav 时应在使用的配置中关闭 NavMesh 重新烘焙：
 
 ```yaml
-bake_navmesh: false
+scene:
+  bake_navmesh: false
 ```
 
 这样程序会复用编辑器刚刚保存的 `.navmesh`。如果设置为 `true`，运行流程可能会从碰撞 Mesh 重新烘焙并覆盖编辑器的结果。

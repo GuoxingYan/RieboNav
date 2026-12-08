@@ -12,7 +12,7 @@
 ## 生成轨迹
 
 ```bash
-cd /data/projects/CloudRobo
+cd /data/projects/RieboNav
 PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
   scripts/navigation/generate_rich_motion_preview.py \
   --config configs/fullres-5.yaml \

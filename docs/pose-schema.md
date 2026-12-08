@@ -43,10 +43,10 @@
 
 |朝向变化角度|中文描述|英文 Tag|
 |---|---|---|
-|0°–15°|不标注|None|
-|15°–45°|轻微原地转向|`in_place_rotation_minor`|
-|45°–90°|中度原地转向|`in_place_rotation_moderate`|
-|≥90°|剧烈原地转向|`in_place_rotation_major`|
+|小于 15°|不标注|None|
+|15° 至小于 45°|轻微原地转向|`in_place_rotation_minor`|
+|45° 至小于 90°|中度原地转向|`in_place_rotation_moderate`|
+|大于等于 90°|剧烈原地转向|`in_place_rotation_major`|
 
 #### 2. 轨迹弧线及朝向变化（Curved Trajectory）
 
@@ -54,10 +54,10 @@
 
 |朝向变化角度|中文描述|英文 Tag|
 |---|---|---|
-|0°–15°|不标注|None|
-|15°–45°|轻微弧线转向|`curved_trajectory_minor`|
-|45°–90°|中度弧线转向|`curved_trajectory_moderate`|
-|≥90°|剧烈弧线转向|`curved_trajectory_major`|
+|小于 15°|不标注|None|
+|15° 至小于 45°|轻微弧线转向|`curved_trajectory_minor`|
+|45° 至小于 90°|中度弧线转向|`curved_trajectory_moderate`|
+|大于等于 90°|剧烈弧线转向|`curved_trajectory_major`|
 
 #### 3. 直线运动（Straight Movement）
 
@@ -65,8 +65,8 @@
 
 |中文描述|英文 Tag|判定标准|
 |---|---|---|
-|直线前进|`straight_forward`|主体沿正前方或基本固定的前进方向持续移动|
-|直线后退|`straight_backward`|主体沿与正常前进方向相反的方向直线移动|
+|直线前进|`straight_forward`|连续前进距离至少 2 m，且该段朝向变化小于 5°|
+|直线后退|`straight_backward`|连续后退距离至少 2 m，且该段朝向变化小于 5°|
 
 说明：
 
@@ -124,57 +124,30 @@
 
 ### 3.2 MCAP Channel 组织方式
 
-|Channel Topic|ROS 2 消息类型 / Schema|数据内容|记录频率|
+|Channel Topic|消息类型 / Schema|数据内容|写入方式|
 |---|---|---|---|
-|`/camera/rgb`|`sensor_msgs/msg/Image`|RGB 图像|按视频帧记录|
-|`/camera/depth`|`sensor_msgs/msg/Image`|Depth 深度图|按深度帧记录|
-|`/camera/info`|`sensor_msgs/msg/CameraInfo`|相机内参、畸变参数|通常每段记录一次，参数变化时更新|
-|`/trajectory/pose`|`geometry_msgs/msg/PoseStamped`|主体位置和朝向|按 Pose 采样频率记录|
-|`/trajectory/tags`|Custom Protobuf Schema|整条轨迹的语义标签|每条轨迹记录一次|
+|`/camera/rgb`|JPEG：`sensor_msgs/msg/CompressedImage`；H.264：`foxglove_msgs/msg/CompressedVideo`|RGB 图像|每帧一条消息，格式由配置选择|
+|`/camera/depth`|`sensor_msgs/msg/Image`|米制 `32FC1` 或量化 `16UC1` 深度|每帧一条消息|
+|`/camera/info`|`sensor_msgs/msg/CameraInfo`|相机内参|每条路线首帧写入一次|
+|`/trajectory/pose`|`geometry_msgs/msg/PoseStamped`|主体位置和朝向|每帧一条消息，与图像共用时间戳|
+|`/trajectory/tags`|自定义 Protobuf `wanda_nav.TrajectoryTags`|轨迹级语义标签|每条路线写入一次|
+|`/trajectory/metadata`|JSON|轨迹编号、坐标、时间戳来源和编码配置|每条路线写入一次|
+|`/camera/depth_preview`|`sensor_msgs/msg/Image`|用于查看的灰度深度预览|仅在预览开关开启时写入|
+|`/camera/depth_compressed`|自定义 `D32Z` 二进制格式|zlib 压缩的浮点深度副本|仅在压缩开关开启时写入|
 
-说明：
-
-- RGB 和 Depth 使用标准 Image 消息。
-
-- Pose 使用标准 PoseStamped 消息。
-
-- Tags 使用自定义 Protobuf Schema。
-
-- 每个 Channel 独立记录，通过时间戳建立数据关联。
-
-- 每条 MCAP 文件中的轨迹 ID 应保持一致。
+时间戳以生成开始时的 UTC 时间为基准，加上模拟时间。Pose 使用 `world` 坐标系，单位为米，坐标轴为 Habitat Y-up，四元数顺序为 `x,y,z,w`。编码和可选 Channel 的开关见相机配置；轨迹级详细结构见各自小节。
 
 
 ### 3.3 RGB 图像数据（Observation - RGB）
 
-采用 ROS 2 标准消息：
+RGB Channel `/camera/rgb` 按配置使用以下一种消息格式：
 
-`sensor_msgs/msg/Image`
-
-主要字段：
-
-|字段|含义|示例|
+|编码配置|消息类型|内容|
 |---|---|---|
-|Header.stamp|图像时间戳|Unix / ROS 时间戳|
-|Header.frame_id|相机坐标系|`camera_color_optical_frame`|
-|height|图像高度|480|
-|width|图像宽度|640|
-|encoding|图像编码|`rgb8`|
-|step|每行字节数|1920|
-|data|RGB 像素数据|原始图像字节流|
+|`jpeg`|`sensor_msgs/msg/CompressedImage`|`format` 为 JPEG，`data` 为压缩帧字节|
+|`h264`|`foxglove_msgs/msg/CompressedVideo`|`format` 为 `h264`，`data` 为单帧 Annex-B 数据|
 
-推荐配置：
-
-- Encoding：`rgb8`
-
-- Resolution：根据原始视频分辨率确定
-
-- 存储方式：原始 RGB 或压缩图像
-
-
-如果需要节省存储空间，可以采用 JPEG 压缩，并使用：
-
-`sensor_msgs/msg/CompressedImage`
+每帧保留相机时间戳和 `camera_color_optical_frame` 坐标系标识。具体编码、画质或视频参数由相机配置确定。
 
 ### 3.4 Depth 深度图数据（Observation - Depth）
 
@@ -182,24 +155,14 @@
 
 `sensor_msgs/msg/Image`
 
-常见编码方式：
+当前支持的编码方式：
 
 |Encoding|数据类型|深度单位|说明|
 |---|---|---|---|
-|`16UC1`|16-bit unsigned integer|通常为 mm|存储空间较小|
-|`32FC1`|32-bit float|通常为 m|浮点深度，方便计算|
+|`16UC1`|16-bit unsigned integer|由 `scale_m` 指定，默认每单位 `0.01 m`|量化深度，默认无效值为 `0`|
+|`32FC1`|32-bit float|m|浮点深度|
 
-推荐配置：
-
-- 优先考虑 `32FC1`，以米为单位存储。
-
-- 如果存储空间有限，可以使用 `16UC1`，并明确单位换算规则。
-
-- 明确无效深度值的表示方式。
-
-- 记录 RGB 与 Depth 是否经过空间对齐。
-
-- 记录相机内参及必要的 RGB-Depth 外参。
+`16UC1` 的深度值按配置的 `scale_m` 还原为米；无效值由 `invalid_value` 指定。每帧深度使用 `camera_depth_optical_frame` 坐标系标识。
 
 
 ### 3.5 Pose 位置与朝向数据（State - Pose）
@@ -208,7 +171,7 @@
 
 `geometry_msgs/msg/PoseStamped`
 
-每条 Pose 记录一个时间点的主体位置和朝向。
+每条 Pose 记录一个时间点的主体位置和朝向。当前写入的 `frame_id` 为 `world`，位置采用 Habitat Y-up 世界坐标，单位为米；朝向四元数顺序为 `x,y,z,w`。
 
 **Position（位置）**
 
@@ -259,8 +222,6 @@ pose:
 
 - 四元数排列顺序统一为 x、y、z、w。
 
-- 明确 Pose 所属的参考坐标系，例如 `world`、`map` 或 `base_link`。
-
 - 所有 Pose 按时间顺序记录，形成完整的轨迹序列。
 
 
@@ -270,20 +231,7 @@ pose:
 
 `sensor_msgs/msg/CameraInfo`
 
-建议记录：
-
-- 图像分辨率。
-
-- 相机内参矩阵 K。
-
-- 畸变参数 D。
-
-- 相机畸变模型。
-
-- 相机坐标系。
-
-
-如果 RGB 和 Depth 来自不同相机，还需要记录两者之间的外参（Extrinsics）。
+当前 `CameraInfo` 消息在路线首帧写入，包含图像宽高、畸变模型、畸变参数、内参矩阵、校正矩阵、投影矩阵和相机坐标系。RGB 与 Depth 使用各自的 optical frame 标识。
 
 ### 3.7 轨迹语义标签（Annotation - Tags）
 
@@ -302,7 +250,6 @@ Tag 是针对整条视频轨迹的整体描述，不需要在每一帧重复记�
   ]
 }
 ```
-
 字段说明：
 
 |字段|类型|含义|
@@ -318,50 +265,31 @@ RGB、Depth、Pose 必须采用统一的时间基准，以保证不同类型的�
 
 |数据|时间戳要求|
 |---|---|
-|RGB|每帧记录真实采集时间戳|
-|Depth|每帧记录真实采集时间戳|
-|Pose|每个采样点记录对应时间戳|
-|CameraInfo|记录参数对应的时间戳或有效版本|
+|RGB|每帧使用生成时间戳|
+|Depth|每帧使用生成时间戳|
+|Pose|每帧使用对应生成时间戳|
+|CameraInfo|在路线首帧写入相机参数|
 |Tags|与对应 trajectory_id 关联|
 
-具体要求：
-
-1. RGB、Depth 和 Pose 不要求具有完全相同的采样频率。
-
-2. 不同数据通道必须保留真实时间戳，不能仅依赖帧序号进行匹配。
-
-3. RGB 与 Depth 应尽可能实现时间同步和空间对齐。
-
-4. 如果 Pose 频率低于视频帧率，应保留原始采样时间，不应随意伪造 Pose 时间戳。
-
-5. 所有数据必须明确时间戳的时钟来源和单位。
+当前生成流程按同一模拟时间写入 RGB、Depth 和 Pose，并以生成开始时的 UTC 时间构造消息时间戳。MCAP 写入时间戳和消息中的时间戳一致；CameraInfo 与 Tags 是路线级消息，不要求与每帧数据具有相同频率。
 
 
 ## 五、数据组织与文件结构
 
-建议每条视频轨迹生成一个独立的 MCAP 文件。
+每条路线单独写出一个 MCAP 文件。Protobuf Tag Schema 作为 MCAP Schema 内嵌，不会另行生成 `tag_schema.proto` 文件。
 
-示例：
+批次结果通常按路线目录组织，例如：
 
 ```
-dataset/
-│
-├── trajectory_000001.mcap
-├── trajectory_000002.mcap
-├── trajectory_000003.mcap
-│
-└── metadata/
-    └── tag_schema.proto
+outputs/<batch>/
+└── route_0000/
+    ├── trajectory_route_0000.mcap
+    ├── navigation_poses.json
+    ├── validation.json
+    └── manifest.json
 ```
 
-其中：
-
-- `trajectory_000001.mcap`：包含该轨迹的 RGB、Depth、Pose、CameraInfo 和 Tags。
-
-- `tag_schema.proto`：统一定义 Tag 数据结构。
-
-
-每条轨迹使用唯一的 `trajectory_id`，保证文件、轨迹和标签之间能够正确关联。
+`manifest.json` 索引路线产物，MCAP 内的 `trajectory_id` 用于关联该路线的帧数据与 Tags。
 
 ## 六、标注示例
 
@@ -410,38 +338,3 @@ dataset/
   ]
 }
 ```
-
-## 七、最终技术方案汇总
-
-|数据模块|推荐技术方案|主要用途|
-|---|---|---|
-|数据容器|MCAP|统一存储所有数据|
-|RGB|`sensor_msgs/msg/Image`|视觉观测|
-|Depth|`sensor_msgs/msg/Image`|深度观测|
-|Camera Intrinsics|`sensor_msgs/msg/CameraInfo`|相机参数|
-|Position & Orientation|`geometry_msgs/msg/PoseStamped`|空间状态|
-|Trajectory|连续 Pose 序列|运动轨迹|
-|Tags|Custom Protobuf Schema|轨迹语义标注|
-|时间同步|Timestamp|多模态数据对齐|
-
-**最终方案：**
-
-采用 ROS 2 标准消息记录 RGB、Depth、Pose 和 CameraInfo，采用自定义 Protobuf Schema 记录轨迹级别的 Tags，统一封装到 MCAP 文件中。
-
-通过统一的时间戳和 trajectory_id，实现视频图像、深度信息、空间位置、朝向及语义标签之间的关联，为后续机器人模仿学习、运动预测和行为理解提供标准化的数据基础。
-
-## 八、实施前需要统一的细节
-
-为保证不同采集设备和标注人员产生的数据具有一致性，正式执行前还需要确定：
-
-1. **角度边界**：15°、45°、90° 的区间归属，避免边界重复。
-
-2. **转向角度计算方式**：明确使用连续轨迹的累计朝向变化还是首尾朝向差。
-
-3. **坐标系定义**：统一世界坐标系、主体坐标系和相机坐标系。
-
-4. **Depth 单位**：统一采用 m 或 mm，并明确无效值。
-
-5. **时间同步方式**：明确 RGB、Depth、Pose 的采样频率及时间戳来源。
-
-6. **直线与弧线判定标准**：明确轨迹偏离直线的容许范围，保证标注一致性。

@@ -1,6 +1,8 @@
 # 动态行人与避障数据生成
 
-本流程复用现有路线和差速运动学，使用 SMPL-X driver 的代理胶囊检查行人与机器人之间的净距，并可通过 Habitat-GS 的 GaussianAvatar 生成 RGB、深度、位姿、MP4 和 MCAP。批量规划使用已知行人轨迹，属于离线数据生成，不是视觉感知闭环或实车避障控制器。
+本文件是当前动态行人数据的操作指南：它复用现有路线和差速运动学，使用 SMPL-X driver 的代理胶囊检查行人与机器人之间的净距，并可通过 Habitat-GS 的 GaussianAvatar 生成 RGB、深度、位姿、MP4 和 MCAP。批量规划使用已知行人轨迹，属于离线数据生成，不是视觉感知闭环或实车避障控制器。
+
+历史验证结论见[动态行人验证记录](dynamic-pedestrians.md)和[动态避障实验记录](dynamic-avoidance.md)。
 
 ## 输入和依赖
 

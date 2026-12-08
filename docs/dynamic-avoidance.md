@@ -1,6 +1,6 @@
 # 差速机器人动态行人避障实验
 
-本实验用 PythonRobotics 的 DWA 作为控制基础，固定上游提交
+本文是固定输入下的历史算法实验记录，不是当前通用动态行人生成指南；当前数据入口见[动态行人数据生成指南](dynamic-pedestrian-pipeline.md)。本实验用 PythonRobotics 的 DWA 作为控制基础，固定上游提交
 `ef64608ceb0012f2a0b3d532fddc80243e807cfa`，本地实现保留 MIT 许可。机器人按差速模型运行；SMPL-X 行人 driver 按原时间戳回放，不参与控制器预测。完整 driver 仅用于生成场景和最终胶囊验收。
 
 ## 输入和输出

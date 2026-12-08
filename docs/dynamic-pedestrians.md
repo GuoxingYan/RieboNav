@@ -1,6 +1,6 @@
 # 万达动态行人验证
 
-本文记录在 Habitat-GS 万达场景中加载 SMPL-X GaussianAvatar、沿 NavMesh 回放行人动作并进行双人胶囊碰撞验证的工作流。代码依赖 Habitat-GS 的本地扩展、CUDA、SMPL-X 模型和万达全质量场景资产；这些大文件、上游源码快照和生成视频不进入本仓库。
+本文是历史验证记录，记录在 Habitat-GS 场景中加载 SMPL-X GaussianAvatar、沿 NavMesh 回放行人动作并进行双人胶囊碰撞验证的结果，不作为当前操作指南。当前入口、依赖和命令见[动态行人数据生成指南](dynamic-pedestrian-pipeline.md)。本记录中的结果依赖当时的本地场景、模型和 driver，不代表其他资产或路线的验收结果。
 
 ## 已提交实现
 
