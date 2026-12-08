@@ -57,35 +57,13 @@ bash scripts/environment/run_validation.sh \
 
 示例文件均为完整配置，可直接复制后修改。重点对照 `motion.model`、`motion.generation_profile` 和 `avoidance.enabled`；运行前请根据本机数据位置调整 `scene.directory` 与 `navigation.camera_trajectory_file`。
 
-### 双障碍窄路场景
-
-窄路场景类型是 `narrow_passage_detour`，沿路线两侧放置两个障碍物。`navigation_scenarios.passage_classification` 控制规划期分类：
-
-| 配置值 | 含义 | 最终标签 |
-| --- | --- | --- |
-| `passable` | 门洞净宽随机为本体宽度加 `0.5m` 至 `2m`，允许通行 | `narrow_passage_detour` |
-| `bypass` | 门洞净宽随机为本体宽度减 `0.3m` 至加 `0.5m`，自动绕行 | `narrow_passage_bypass` |
-| `random` | 在上述两类中随机选择 | 按实际规划结果决定 |
-| `scheduled` | 按 `passage_schedule` 和批次索引轮换 | 按实际规划结果决定 |
-
-示例配置：
-
-```yaml
-navigation_scenarios:
-  fixed_type: narrow_passage_detour
-  passage_classification: scheduled
-  passage_schedule: [passable, bypass]
-```
-
-`passable` 和 `bypass` 是规划期分类；`narrow_passage_detour` 和 `narrow_passage_bypass` 是写入轨迹标签和验证报告的结果标签。绕行路线会检查机器人半宽、安全余量、NavMesh 可行性以及完整拼接路线的障碍净距。
-
 ### 批量生成与汇总
 
 `scripts/environment/run_batch_50.sh <配置> <输出目录> <场景目录>` 是通用 50 条入口。它复用已经存在的 NavMesh，逐条生成路线，并在整批成功后调用 `scripts/tools/summarize_results.py` 写出 `<输出目录>/summary.html`。脚本不会自动烘焙 NavMesh；首次准备场景时先用 `--bake-only` 烘焙，再运行批次。批次可中断后用同一命令续跑，已完成且文件齐全的路线会跳过；不要在输出目录中混用不同配置。需要从头重建时使用底层入口的 `--force`，它会覆盖已有路线结果。
 
 阿克曼 50 条推荐流程使用 `configs/ackermann-50.yaml`：它打开 MCAP，保留相机轨迹先验过滤，并关闭耗时较高且不影响 MCAP 内容的俯视图和密度对比图。MCAP RGB 可选 `camera.mcap.rgb.encoding: jpeg|h264`，深度可选 `camera.mcap.depth.encoding: 32FC1|16UC1`；通用默认仍是 JPEG + 32FC1 以兼容未验证的播放器，而阿克曼批量配置显式采用 H.264 + 16UC1 并关闭 depth_preview，优先减少归档体积。16UC1 按 `scale_m` 解码为米，厘米量化的理论误差不超过 0.5 cm、量程约 655 m。`camera.depth_preview.enabled` 控制 Foxglove 灰度预览话题；`camera.depth_compression.enabled` 控制额外的 D32Z/zlib 无损深度副本，需下游按自定义格式解码。
 
-`.scratch/mcap-storage/results/benchmark.json` 记录了对现有 `route_0003`（640×360、577 帧）的单次基准：JPEG+32FC1 约 428 MB，JPEG+16UC1 约 188 MB；H.264+32FC1 约 405 MB，H.264+16UC1 约 167 MB。四组 RGB 解码均成功；16UC1 组合的文件体积下降约 56%，H.264 相对 JPEG 仅再减少约 5%，本次测得 H.264 解码时间更短。该样本支持保留 JPEG/32FC1 为兼容默认，将 16UC1 作为显著节省空间的显式选项；H.264 适合偏播放/体积的用途。此结果是本机单路线单次测量，不代表跨硬件或所有场景性能。
+编码格式的体积和解码基准见 [MCAP 存储基准](docs/mcap-benchmark.md)。README 只保留默认格式和批量配置的推荐值，避免把一次性实验结果当作通用性能保证。
 
 每条成功路线会生成 `manifest.json`，批次根目录也会生成汇总 `manifest.json`，列出路径、文件大小、标签、帧数、相机及编码摘要。检索这些内容不需要打开 MCAP；manifest 是可重建索引，不替代 MCAP 内的原始消息。
 
@@ -96,9 +74,9 @@ navigation_scenarios:
   --results outputs/ackermann-50 --output outputs/ackermann-50/summary.html
 ```
 
-### Shell 脚本说明
+### 命令入口说明
 
-`scripts/` 下的 Shell 脚本分别负责以下工作：
+常用入口按职责分为环境准备、场景处理、导航生成和结果整理四类。环境脚本负责设置运行环境和批量调度，Python 入口负责具体处理：
 
 | 脚本 | 作用 | 典型用法 / 注意事项 |
 | --- | --- | --- |
@@ -110,7 +88,7 @@ navigation_scenarios:
 
 场景准备和结果汇总本身目前由 Python 入口完成：`scripts/scene/prepare_scene.py` 准备场景，`scripts/tools/summarize_results.py` 单独重建 HTML；这些 Python 入口没有额外的 `.sh` 包装脚本。
 
-## 目录
+## 目录结构
 
 ```text
 configs/       运行配置，所有参数带中文说明；examples/ 和 scenarios/ 提供可直接运行的配置
@@ -133,9 +111,9 @@ Python 源码按业务能力放在 `src/` 的子包中，各功能模块通过 `
 
 `motion.generation_profile: rich` 使用可复现的批次动作排程生成弧线掉头、S 型转向、弧线切向运动和盲端倒车，并在 NavMesh 与 `cameras.json` 缓冲区内验证路线。差速底盘和阿克曼底盘都可以使用这些连续曲线动作；差异在于差速底盘可以在需要时低速原地调向，而阿克曼底盘必须满足 `motion.minimum_turn_radius_m`，也不能原地转向。正向运动段之间默认以 `motion.actions.tangent_connector_probability: 0.35` 的概率尝试匹配端点切线；连接候选通过 NavMesh、轨迹先验和底盘曲率约束检查后，会合并做统一速度规划。候选不可行时保留常规平滑连接及差速底盘的朝向调整行为，因此不保证每个拐角均连续转向。设为 `legacy` 可切换到旧路线运动模式。相关参数见 `configs/default.yaml`、`configs/fullres-5.yaml` 和 `configs/fullres-50.yaml`。
 
-### 轨迹标签
+### 轨迹标签与场景结果
 
-标签按整条轨迹汇总写入 `validation.json`、`navigation_poses.json` 和 MCAP 的 `/trajectory/tags`，一条轨迹可以同时包含多个标签。标签依据实际逐帧位姿及运动事件判定，不是生成配置的默认值：
+标签按整条轨迹汇总写入 `validation.json`、`navigation_poses.json` 和 MCAP 的 `/trajectory/tags`，一条轨迹可以同时包含多个标签。标签依据实际逐帧位姿、运动事件和场景规划结果判定，不是生成配置的默认值：
 
 | 标签 | 含义与判定 |
 | --- | --- |
@@ -148,6 +126,19 @@ Python 源码按业务能力放在 `src/` 的子包中，各功能模块通过 `
 | `in_place_rotation_moderate` | 原地转向 45° 至小于 90°。 |
 | `in_place_rotation_major` | 原地转向不小于 90°。 |
 | `elevation_change` | 轨迹位姿的最高与最低高度差不小于 0.15 米。 |
+| `narrow_passage_detour` | 双障碍物形成的窄路实际允许机器人通行；门洞净宽为本体宽度加 `0.5m` 至 `2m`。 |
+| `narrow_passage_bypass` | 双障碍物间距不足以安全通行，规划器自动绕行；门洞净宽为本体宽度减 `0.3m` 至加 `0.5m`。 |
+
+双障碍窄路使用场景类型 `narrow_passage_detour`。`navigation_scenarios.passage_classification` 是规划期分类：`passable` 表示允许通行，`bypass` 表示自动绕行，`random` 和 `scheduled` 用于选择这两类规划条件；它们不会直接写入轨迹标签。规划器完成判断后，最终只写入上表中的 `narrow_passage_detour` 或 `narrow_passage_bypass`。绕行路线还会检查机器人半宽、安全余量、NavMesh 可行性以及完整拼接路线的障碍净距。
+
+示例配置：
+
+```yaml
+navigation_scenarios:
+  fixed_type: narrow_passage_detour
+  passage_classification: scheduled
+  passage_schedule: [passable, bypass]
+```
 
 曲线标签只对生成器记录的弧线掉头、切向弧线和 S 弯事件判定；原地转向单独标为 `in_place_rotation_*`。没有达到判定阈值的类别不会写入，因而标签列表可能为空。
 
