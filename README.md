@@ -13,9 +13,9 @@
 
 ### 运行前：确认场景是 Habitat Y-up
 
-<span style="color:#c00"><strong>🔴 场景 mesh、Gaussian、NavMesh、手工起终点及输出位姿必须采用 Habitat Y-up；Z-up 场景不能直接用于导航。原始 Z-up cameras.json 是例外：轨迹读取器会自动转换，保持原始坐标即可，不要手工再转一次。</strong></span>
+<span style="color:#c00"><strong>🔴 场景 mesh、Gaussian 必须采用 Habitat Y-up；Z-up 场景不能直接用于导航。原始 Z-up cameras.json 是例外：轨迹读取器会自动转换，保持原始坐标即可，不要手工再转一次。</strong></span>
 
-若场景已经是 Habitat Y-up，直接在配置中把 `scene.directory` 指向该目录，并确认里面有 `wanda.stage_config.json`。可以检查 `coordinate_system.json` 是否记录了 `"habitat": "Y-up"`。
+若场景已经是 Habitat Y-up，在配置中将 `scene.directory` 指向该场景目录，并确认场景已按项目的场景准备流程生成。若目录有 `coordinate_system.json`，可检查其中是否记录了 `"habitat": "Y-up"`。
 
 若输入场景是 Z-up，使用仓库自带的转换脚本；源文件保持在原目录，转换结果写到新的目录：
 
@@ -25,7 +25,7 @@ python scripts/scene/prepare_gaussian_scene.py \
   --out data/my-scene-yup
 ```
 
-源目录需包含 `mesh.ply`，以及 `point_cloud.ply` 或 `dongermen.gs.ply`。脚本会生成 Y-up mesh、Gaussian、`wanda.stage_config.json` 和坐标说明；存在 `cameras.json` 时会原样复制，运行时由相机轨迹读取器从 Z-up 转成 Y-up。将所用配置中的 `scene.directory` 和 `navigation.camera_trajectory_file` 指向新目录，再首次运行时重新烘焙 NavMesh。Wanda Plaza 的裁剪转换入口见[部署与运行说明](docs/deployment.md#场景准备)。
+源目录必须包含 `mesh.ply`、Gaussian PLY（`point_cloud.ply` 或 `*.gs.ply`）和 `cameras.json`；缺少任一必需文件时脚本会报错。脚本会把 mesh、Gaussian 和 `cameras.json` 一起写入新的输出目录，并生成场景配置及坐标说明。`cameras.json` 保持源坐标，运行时相机轨迹读取器会将其从 Z-up 转为 Y-up。将所用配置中的 `scene.directory` 和 `navigation.camera_trajectory_file` 指向新目录，首次运行时重新烘焙 NavMesh。
 
 ### 选择底盘并验证一条路线
 

@@ -37,22 +37,30 @@ def main():
     """将 Z-up 网格和 Gaussian 转为 Y-up，并写入指定输出目录。"""
     ap=argparse.ArgumentParser()
     ap.add_argument('--scene',type=Path,required=True,
-                    help='源场景目录，需包含 mesh.ply 和支持的 Gaussian PLY')
+                    help='源场景目录，需包含 mesh.ply、一个 Gaussian PLY 和 cameras.json')
     ap.add_argument('--out',type=Path,
                     help='转换结果目录；省略时写入源场景目录')
     a=ap.parse_args(); s=a.scene.resolve(); out=(a.out or a.scene).resolve()
-    m=s/'mesh.ply'; gs=next((p for p in [s/'point_cloud.ply',s/'dongermen.gs.ply'] if p.exists()),None)
-    if gs is None: raise FileNotFoundError(f'未找到 Gaussian PLY: {s}')
+    m=s/'mesh.ply'; cameras=s/'cameras.json'
+    if not m.is_file(): raise FileNotFoundError(f'未找到场景网格: {m}')
+    if not cameras.is_file(): raise FileNotFoundError(f'缺少必需的相机轨迹文件: {cameras}')
+    gs_candidates=[s/'point_cloud.ply'] if (s/'point_cloud.ply').is_file() else sorted(
+        path for path in s.glob('*.gs.ply')
+        if not path.name.endswith('_habitat.gs.ply'))
+    if len(gs_candidates) != 1:
+        raise FileNotFoundError(
+            f'需要一个 Gaussian PLY（point_cloud.ply 或 *.gs.ply），找到 {len(gs_candidates)} 个: {s}')
+    gs=gs_candidates[0]
     out.mkdir(parents=True,exist_ok=True)
     om=out/(s.name+'_habitat_mesh.ply'); og=out/(s.name+'_habitat.gs.ply')
     if a.out and out != s:
         generated=[om,og,out/'wanda.stage_config.json',out/'coordinate_system.json']
-        if (s/'cameras.json').is_file(): generated.append(out/'cameras.json')
+        generated.append(out/'cameras.json')
         existing=[path for path in generated if path.exists()]
         if existing: raise FileExistsError(f'输出文件已存在，请使用新的输出目录: {existing[0]}')
     mesh(m,om); gaussian(gs,og)
     (out/'wanda.stage_config.json').write_text(json.dumps({'render_asset':str(og),'collision_asset':str(om),'up':[0,1,0],'front':[0,0,-1],'units_to_meters':1.0,'requires_lighting':False},indent=2),encoding='utf-8')
     (out/'coordinate_system.json').write_text(json.dumps({'source':'Z-up','habitat':'Y-up','source_to_habitat_matrix':R.tolist(),'camera_file':'cameras.json'},indent=2),encoding='utf-8')
-    if (s/'cameras.json').is_file() and out != s:
-        shutil.copy2(s/'cameras.json',out/'cameras.json')
+    if out != s:
+        shutil.copy2(cameras,out/'cameras.json')
 if __name__=='__main__': main()
