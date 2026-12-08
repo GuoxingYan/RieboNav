@@ -9,10 +9,6 @@
 - 使用 Habitat-GS 生成相机 RGB/深度数据、位姿、MCAP 和路线诊断结果。
 - 通过独立流程生成包含行人交互的动态避障数据。
 
-### 窄路轨迹标签
-
-双障碍窄路的结果会作为轨迹标签记录：`narrow_passage_detour` 表示门洞允许机器人通行，`narrow_passage_bypass` 表示门洞过窄、路线绕行。完整场景规则见 [静态障碍导航场景](docs/navigation-scenarios.md)。
-
 ## 快速生成
 
 运行前需要准备 Habitat-GS 环境和本地场景数据，并确认 `configs/default.yaml` 中的场景目录与采集轨迹文件路径适用于当前机器。场景准备方法见 [部署与运行说明](docs/deployment.md)。
@@ -49,6 +45,22 @@ bash scripts/environment/run_batch_50.sh \
 | `scripts/` | 场景、导航、障碍、渲染、环境和结果处理入口 |
 
 模块边界、调用关系和数据目录说明见 [代码架构](docs/architecture.md)。
+
+## Tag 汇总
+
+轨迹可同时包含运动类和场景类 Tag。这里列出用途概览；判定规则和数据格式见对应文档。
+
+| 类别 | Tag | 简要含义 | 详细说明 |
+| --- | --- | --- | --- |
+| 运动 | `straight_forward`、`straight_backward` | 直线前进、直线后退 | [轨迹格式与标签规范](docs/pose-schema.md) |
+| 运动 | `curved_trajectory_*` | 按朝向变化幅度分类的弧线运动 | [轨迹格式与标签规范](docs/pose-schema.md) |
+| 运动 | `in_place_rotation_*` | 按朝向变化幅度分类的原地转向 | [轨迹格式与标签规范](docs/pose-schema.md) |
+| 运动 | `elevation_change` | 轨迹位姿的垂直高度范围达到变化阈值 | [轨迹格式与标签规范](docs/pose-schema.md) |
+| 场景 | `obstacle_goal_bypass` | 绕过目标附近的障碍物 | [静态障碍导航场景](docs/navigation-scenarios.md) |
+| 场景 | `near_obstacle_avoid` | 绕过路线附近的障碍物 | [静态障碍导航场景](docs/navigation-scenarios.md) |
+| 场景 | `narrow_passage_detour` | 双障碍门洞允许机器人通行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
+| 场景 | `narrow_passage_bypass` | 双障碍门洞不满足安全通行条件，路线绕行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
+| 场景 | `edge_follow` | 沿可通行区域边缘行进 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 
 ## 相关文档
 
