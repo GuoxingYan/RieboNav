@@ -1,4 +1,4 @@
-"""读取和验证生成配置，并按项目根目录解析资源路径。"""
+# 中文文件说明：读取并验证导航数据生成配置，同时解析项目资源路径。
 
 from collections.abc import Mapping
 from numbers import Real
@@ -48,7 +48,7 @@ def _check(condition, field, requirement):
 
 
 def load_config(path):
-    """读取 YAML 并校验原有运行约束，不修改加载后的配置内容。"""
+    """读取 YAML 并验证路径、运动学和新增拐角平滑开关等运行约束。"""
     with path.open(encoding="utf-8") as stream:
         config = _mapping(yaml.safe_load(stream), "配置")
     motion = _mapping(_value(config, "motion", "配置"), "motion")
@@ -132,6 +132,8 @@ def load_config(path):
 
     profile = motion.get("generation_profile", "rich")
     _check(profile in ("rich", "legacy"), "motion.generation_profile", "不受支持")
+    _check(isinstance(motion.get("smooth_navmesh_corners", True), bool),
+           "motion.smooth_navmesh_corners", "必须是布尔值")
     _check(motion.get("model", "differential_drive") in ("differential_drive", "ackermann"),
            "motion.model", "不受支持")
     for key, default in (("minimum_turn_radius_m", 1.0),

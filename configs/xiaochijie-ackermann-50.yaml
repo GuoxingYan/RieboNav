@@ -7,7 +7,7 @@ navmesh:
   cell_height_m: 0.05
   agent_width_m: 1.0
   obstacle_clearance_m: 0.0
-  agent_height_m: 0.8
+  agent_height_m: 0.45
   max_climb_m: 0.2
   max_slope_deg: 35.0
   edge_max_error_m: 0.0
@@ -33,6 +33,8 @@ motion:
   minimum_turn_radius_m: 0.4
   max_lateral_acceleration_mps2: 1.0
   curve_sample_spacing_m: 0.05
+  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  smooth_navmesh_corners: true
   min_generated_route_length_m: 15.0
   max_generated_route_length_m: 100.0
   linear_speed_mps: 2.0

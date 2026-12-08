@@ -15,7 +15,7 @@ navmesh:
   # 额外障碍物净距；烘焙半径=机体半宽+此值，窄路中路线中心会更远离边缘和障碍。
   obstacle_clearance_m: 0.3
   # 代理碰撞高度；低于此高度的空间会被判为不可通行。
-  agent_height_m: 1.5
+  agent_height_m: 0.45
   # 可跨越的最大垂直台阶高度。
   max_climb_m: 0.2
   # 可行走表面的最大坡度角。
@@ -67,6 +67,8 @@ motion:
   max_lateral_acceleration_mps2: 1.0
   # clothoid 几何积分、平滑和 NavMesh 检查的空间间隔（米）。
   curve_sample_spacing_m: 0.05
+  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  smooth_navmesh_corners: true
   # rich 模式按实际逐帧移动累计路程约束输出轨迹（米）。
   min_generated_route_length_m: 50.0
   max_generated_route_length_m: 100.0

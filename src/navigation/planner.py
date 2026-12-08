@@ -1,4 +1,4 @@
-"""提供导航路线采样、运动规划与 Habitat NavMesh 约束处理。"""
+# 中文文件说明：负责路线采样、运动规划，以及 NavMesh 可行区域内的路径约束。
 import math
 from pathlib import Path
 
@@ -291,9 +291,11 @@ def _simplify_navmesh_path(pathfinder, points, spacing_m=0.1):
 
 
 def _smooth_navmesh_connector(pathfinder, points, config):
-    """简化并圆滑 Habitat 连接路线，随后重新确认曲线全段落在同一 NavMesh 岛。"""
+    """按配置平滑连接路线，并验证整条曲线位于同一 NavMesh 可行区域。"""
     motion = config["motion"]
     simplified = _simplify_navmesh_path(pathfinder, points)
+    if not motion.get("smooth_navmesh_corners", True):
+        return simplified
     smoothed = smooth_clothoid_polyline(
         simplified, float(motion.get("minimum_turn_radius_m", 0.3)),
         float(motion.get("curve_sample_spacing_m", 0.05)))
@@ -334,7 +336,9 @@ def _maximum_discrete_curvature(points):
 
 def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
                            island, camera_prior, config):
-    """尝试沿端点切线构造 NavMesh 连接；任何几何或约束失败均返回 None。"""
+    """开关启用时尝试构造切向平滑连接，并拒绝越出 NavMesh 的曲线。"""
+    if not config["motion"].get("smooth_navmesh_corners", True):
+        return None
     start = np.asarray(start, dtype=np.float64)
     end = np.asarray(end, dtype=np.float64)
     start_tangent = np.asarray(start_tangent, dtype=np.float64)
@@ -836,7 +840,9 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
 
 
 def build_motion(pathfinder, points, config):
-    """按运动配置选择旧折线模式或曲率受控的连续前进轨迹。"""
+    """按配置先在 NavMesh 内平滑拐角，再生成对应底盘的逐帧运动。"""
+    if config.get("motion", {}).get("smooth_navmesh_corners", True):
+        points = _smooth_navmesh_connector(pathfinder, points, config)
     if config.get("motion", {}).get("generation_profile", "rich") == "legacy":
         return _legacy_build_motion(pathfinder, points, config)
     return time_parameterize_path(points, config)

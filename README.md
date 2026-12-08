@@ -17,12 +17,16 @@
 
 ```bash
 conda activate cloudrobo-habitat-gs
+# --config：指定运行配置文件；--single：仅生成一条路线用于快速验证。
 bash scripts/environment/run_validation.sh --config configs/default.yaml --single
 ```
 
-使用全密度配置批量生成 50 条路线并创建汇总页：
+使用高分辨率场景配置批量生成 50 条路线并创建汇总页。这里的“高分辨率”指使用 `data/scene_fullres` 中未降采样的 Gaussian 场景资产，不是另一种路线密度设置：
 
 ```bash
+# 参数 1：路线生成配置文件。
+# 参数 2：批次输出目录。
+# 参数 3：场景资产目录，需包含配置所需的网格、Gaussian 和 NavMesh 文件。
 bash scripts/environment/run_batch_50.sh \
   configs/fullres-50.yaml outputs/fullres-50 data/scene_fullres
 ```

@@ -16,7 +16,7 @@ navmesh:
   # 该余量会收缩窄路可行区域，让路线中心尽量远离墙面、立柱和其他障碍。
   obstacle_clearance_m: 0.15
   # 代理碰撞高度；低于此高度的空间会被判为不可通行。
-  agent_height_m: 1.5
+  agent_height_m: 0.45
   # 可跨越的最大垂直台阶高度。
   max_climb_m: 0.2
   # 可行走表面的最大坡度角。
@@ -64,6 +64,8 @@ motion:
   minimum_turn_radius_m: 1.2
   max_lateral_acceleration_mps2: 1.0
   curve_sample_spacing_m: 0.05
+  # 是否在 NavMesh 可行区域内为路线拐角生成连续曲线；越界曲线会被拒绝。
+  smooth_navmesh_corners: true
   min_generated_route_length_m: 50.0
   max_generated_route_length_m: 100.0
   # 代理沿最短路径的最大前进速度（米/秒），会受 NavMesh try_step 约束。
