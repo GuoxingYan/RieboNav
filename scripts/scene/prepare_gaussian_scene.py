@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 中文说明：将 Z-up Gaussian 场景统一转换为 Habitat Y-up，并生成 stage 与坐标元数据。
 """通用 Gaussian/mesh 场景准备入口。"""
-import argparse, json
+import argparse, json, shutil
 from pathlib import Path
 import numpy as np
 
@@ -34,9 +34,25 @@ def gaussian(src,dst):
         for s in range(0,n,100000):
             a=np.array(d[s:s+100000]); a[:,:3]=a[:,:3]@R.T; a[:,3:6]=a[:,3:6]@R.T; a[:,9:54]=np.einsum('ij,ncj->nci',t,a[:,9:54].reshape(-1,3,15)).reshape(-1,45); w,x,y,z=a[:,58:62].T.copy(); h=np.float32(2**-.5); a[:,58],a[:,59],a[:,60],a[:,61]=h*(w+x),h*(x-w),h*(y+z),h*(z-y); a.tofile(f)
 def main():
-    """发现输入资产并生成 Habitat 场景文件。"""
-    ap=argparse.ArgumentParser(); ap.add_argument('--scene',type=Path,required=True); a=ap.parse_args(); s=a.scene.resolve(); m=s/'mesh.ply'; gs=next((p for p in [s/'point_cloud.ply',s/'dongermen.gs.ply'] if p.exists()),None)
+    """将 Z-up 网格和 Gaussian 转为 Y-up，并写入指定输出目录。"""
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--scene',type=Path,required=True,
+                    help='源场景目录，需包含 mesh.ply 和支持的 Gaussian PLY')
+    ap.add_argument('--out',type=Path,
+                    help='转换结果目录；省略时写入源场景目录')
+    a=ap.parse_args(); s=a.scene.resolve(); out=(a.out or a.scene).resolve()
+    m=s/'mesh.ply'; gs=next((p for p in [s/'point_cloud.ply',s/'dongermen.gs.ply'] if p.exists()),None)
     if gs is None: raise FileNotFoundError(f'未找到 Gaussian PLY: {s}')
-    om=s/(s.name+'_habitat_mesh.ply'); og=s/(s.name+'_habitat.gs.ply'); mesh(m,om); gaussian(gs,og)
-    (s/'wanda.stage_config.json').write_text(json.dumps({'render_asset':str(og),'collision_asset':str(om),'up':[0,1,0],'front':[0,0,-1],'units_to_meters':1.0,'requires_lighting':False},indent=2),encoding='utf-8'); (s/'coordinate_system.json').write_text(json.dumps({'source':'Z-up','habitat':'Y-up','source_to_habitat_matrix':R.tolist(),'camera_file':'cameras.json'},indent=2),encoding='utf-8')
+    out.mkdir(parents=True,exist_ok=True)
+    om=out/(s.name+'_habitat_mesh.ply'); og=out/(s.name+'_habitat.gs.ply')
+    if a.out and out != s:
+        generated=[om,og,out/'wanda.stage_config.json',out/'coordinate_system.json']
+        if (s/'cameras.json').is_file(): generated.append(out/'cameras.json')
+        existing=[path for path in generated if path.exists()]
+        if existing: raise FileExistsError(f'输出文件已存在，请使用新的输出目录: {existing[0]}')
+    mesh(m,om); gaussian(gs,og)
+    (out/'wanda.stage_config.json').write_text(json.dumps({'render_asset':str(og),'collision_asset':str(om),'up':[0,1,0],'front':[0,0,-1],'units_to_meters':1.0,'requires_lighting':False},indent=2),encoding='utf-8')
+    (out/'coordinate_system.json').write_text(json.dumps({'source':'Z-up','habitat':'Y-up','source_to_habitat_matrix':R.tolist(),'camera_file':'cameras.json'},indent=2),encoding='utf-8')
+    if (s/'cameras.json').is_file() and out != s:
+        shutil.copy2(s/'cameras.json',out/'cameras.json')
 if __name__=='__main__': main()

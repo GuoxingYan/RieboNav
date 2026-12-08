@@ -11,27 +11,98 @@
 
 ## 快速生成
 
-运行前需要准备 Habitat-GS 环境和本地场景数据，并确认 `configs/default.yaml` 中的场景目录与采集轨迹文件路径适用于当前机器。场景准备方法见 [部署与运行说明](docs/deployment.md)。
+### 运行前：确认场景是 Habitat Y-up
 
-生成并验证一条路线：
+<span style="color:#c00"><strong>🔴 场景 mesh、Gaussian、NavMesh、手工起终点及输出位姿必须采用 Habitat Y-up；Z-up 场景不能直接用于导航。原始 Z-up cameras.json 是例外：轨迹读取器会自动转换，保持原始坐标即可，不要手工再转一次。</strong></span>
+
+若场景已经是 Habitat Y-up，直接在配置中把 `scene.directory` 指向该目录，并确认里面有 `wanda.stage_config.json`。可以检查 `coordinate_system.json` 是否记录了 `"habitat": "Y-up"`。
+
+若输入场景是 Z-up，使用仓库自带的转换脚本；源文件保持在原目录，转换结果写到新的目录：
+
+```bash
+python scripts/scene/prepare_gaussian_scene.py \
+  --scene data/my-scene-zup \
+  --out data/my-scene-yup
+```
+
+源目录需包含 `mesh.ply`，以及 `point_cloud.ply` 或 `dongermen.gs.ply`。脚本会生成 Y-up mesh、Gaussian、`wanda.stage_config.json` 和坐标说明；存在 `cameras.json` 时会原样复制，运行时由相机轨迹读取器从 Z-up 转成 Y-up。将所用配置中的 `scene.directory` 和 `navigation.camera_trajectory_file` 指向新目录，再首次运行时重新烘焙 NavMesh。Wanda Plaza 的裁剪转换入口见[部署与运行说明](docs/deployment.md#场景准备)。
+
+### 选择底盘并验证一条路线
+
+差速使用 `configs/default.yaml`，阿克曼使用 `configs/examples/ackermann.yaml`。配置里的 `motion.model` 分别是 `differential_drive` 和 `ackermann`；阿克曼还受 `minimum_turn_radius_m` 最小转弯半径限制。
 
 ```bash
 conda activate cloudrobo-habitat-gs
-# --config：指定运行配置文件；--single：仅生成一条路线用于快速验证。
-bash scripts/environment/run_validation.sh --config configs/default.yaml --single
+# 差速：使用默认配置，单条路线验证场景和路线规划。
+bash scripts/environment/run_validation.sh \
+  --config configs/default.yaml --single --output outputs/quick-differential
+
+# 阿克曼：切换到底盘示例配置；输出放到独立目录。
+bash scripts/environment/run_validation.sh \
+  --config configs/examples/ackermann.yaml --single --output outputs/quick-ackermann
 ```
 
-使用高分辨率场景配置批量生成 50 条路线并创建汇总页。这里的“高分辨率”指使用 `data/scene_fullres` 中未降采样的 Gaussian 场景资产，不是另一种路线密度设置：
+### 生成直行、转弯和倒车轨迹
+
+常规运动轨迹使用 `motion.generation_profile: rich`。`generation.composition_mode` 控制每条路线的动作组成：`mixed` 混合单动作和组合动作，`single` 每条路线只用一种动作，`composite` 每条路线组合多个动作。rich 单动作包括掉头弧线、盲端倒车、S 型和切向曲线。想在一个小批次里覆盖四种动作时，先把配置中的 `generation.composition_mode` 改为 `single`，再用 `--count 4`；批次调度会给四条路线各分配一种动作。直行段不单独排程：生成路径中的直行部分会自动标记，连续距离至少 2 m 且朝向变化小于 5°时写入 `straight_forward` 或 `straight_backward`。动作 Tag 依据实际生成的轨迹写入。
+
+通过对应底盘配置运行批次：
 
 ```bash
-# 参数 1：路线生成配置文件。
-# 参数 2：批次输出目录。
-# 参数 3：场景资产目录，需包含配置所需的网格、Gaussian 和 NavMesh 文件。
+# 差速 rich 轨迹；生成 50 条，输出含视频、位姿、MCAP、验证报告和汇总页。
+# 参数依次是：配置文件、结果目录、场景资产目录。
 bash scripts/environment/run_batch_50.sh \
-  configs/fullres-50.yaml outputs/fullres-50 data/scene_fullres
+  configs/fullres-50.yaml outputs/rich-differential data/scene_fullres
+
+# 阿克曼 rich 轨迹；生成 50 条，底盘最小转弯半径由配置约束。
+# 参数依次是：配置文件、结果目录、场景资产目录。
+bash scripts/environment/run_batch_50.sh \
+  configs/ackermann-50.yaml outputs/rich-ackermann data/scene_fullres
+
+# 快速覆盖四种 rich 单动作：先将所用 YAML 的 generation.composition_mode 设为 single。
+# --count 4：只生成四条；--output：将结果写入指定目录。
+bash scripts/environment/run_validation.sh \
+  --config configs/default.yaml --count 4 --output outputs/rich-single-actions
 ```
 
-结果写入 `outputs/`。批量任务所需的场景文件和运行条件见 [部署与运行说明](docs/deployment.md)。
+### 生成静态双障碍窄路通行或绕行
+
+在所用 YAML 的 `navigation_scenarios` 中启用固定窄路场景。`passage_classification: passable` 生成可安全通行的门洞，轨迹 Tag 为 `narrow_passage_detour`；设为 `bypass` 则生成必须绕行的门洞，Tag 为 `narrow_passage_bypass`。先在 `configs/default.yaml` 中设置：
+
+```yaml
+navigation_scenarios:
+  enabled: true
+  mode: fixed
+  fixed_type: narrow_passage_detour
+  passage_classification: passable  # 改为 bypass 可生成绕行类
+```
+
+然后生成一条窄路路线。`--single` 表示生成一条；`--output` 指定独立结果目录。通行和绕行分别运行一次，并按上面说明切换 `passage_classification`：
+
+```bash
+bash scripts/environment/run_validation.sh \
+  --config configs/default.yaml --single --output outputs/narrow-passage-pass
+```
+
+### 生成动态行人交互
+
+动态交互入口会强制使用差速运动模型，依赖行人 driver、Avatar 资产和已准备好的 Y-up 场景/NavMesh。替换下面的本地资产路径后生成一个行人交互案例：
+
+```bash
+conda activate cloudrobo-habitat-gs
+export CLOUDROBO_AVATAR_ROOT=/path/to/avatars
+PYTHONPATH=. python scripts/obstacles/run_pedestrian_crossing_batch.py \
+  --config configs/default.yaml \
+  --driver /path/to/pedestrian.driver.pkl \
+  --output outputs/dynamic-pedestrian-quick \
+  --count 1 --minimum-pedestrians 1 --maximum-pedestrians 1
+```
+
+`--count` 设置交互案例数，`--minimum-pedestrians` 和 `--maximum-pedestrians` 设置每个案例的行人数范围；`--config` 选择场景与传感器配置，`--driver` 指向行人动作文件，`--output` 指定结果目录。driver、Avatar 和渲染依赖见[动态行人数据生成指南](docs/dynamic-pedestrian-pipeline.md)。
+
+### 查看结果
+
+所有示例都把结果写入 `outputs/` 下的独立目录。常规批次生成视频、位姿、MCAP、验证报告和汇总页；逐项文件说明、场景准备与环境要求见[部署与运行说明](docs/deployment.md)。
 
 ## 代码架构
 
