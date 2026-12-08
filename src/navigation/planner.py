@@ -294,16 +294,69 @@ def _simplify_navmesh_path(pathfinder, points, spacing_m=0.1):
 
 
 def _smooth_navmesh_connector(pathfinder, points, config):
-    """按配置平滑连接路线，并验证整条曲线位于同一 NavMesh 可行区域。"""
+    """逐个平滑连接路线拐角，局部失败时保留原转角并复核整条路线。"""
     motion = config["motion"]
     simplified = _simplify_navmesh_path(pathfinder, points)
     if not motion.get("smooth_navmesh_corners", True):
         return simplified
-    smoothed = smooth_clothoid_polyline(
-        simplified, float(motion.get("minimum_turn_radius_m", 0.3)),
-        float(motion.get("curve_sample_spacing_m", 0.05)))
+    if len(simplified) < 3:
+        return simplified
+
+    radius = float(motion.get("minimum_turn_radius_m", 0.3))
+    spacing = float(motion.get("curve_sample_spacing_m", 0.05))
+    accepted_corners = []
+    previous_trim_out = 0.0
+    for index in range(1, len(simplified) - 1):
+        original_corner = simplified[index - 1:index + 2]
+        try:
+            candidate = smooth_clothoid_polyline(
+                original_corner, radius, spacing)
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
+            accepted_corners.append(None)
+            previous_trim_out = 0.0
+            continue
+
+        if (len(candidate) <= 3
+                and np.allclose(candidate, original_corner, atol=1e-8)):
+            accepted_corners.append(None)
+            previous_trim_out = 0.0
+            continue
+        if not _validate_rich_path(pathfinder, candidate, None, config):
+            accepted_corners.append(None)
+            previous_trim_out = 0.0
+            continue
+
+        incoming = original_corner[1, [0, 2]] - original_corner[0, [0, 2]]
+        outgoing = original_corner[2, [0, 2]] - original_corner[1, [0, 2]]
+        incoming_length = float(np.linalg.norm(incoming))
+        outgoing_length = float(np.linalg.norm(outgoing))
+        incoming /= incoming_length
+        outgoing /= outgoing_length
+        trim_in = max(0.0, incoming_length - float(np.dot(
+            candidate[1, [0, 2]] - original_corner[0, [0, 2]], incoming)) + spacing)
+        trim_out = max(0.0, float(np.dot(
+            candidate[-2, [0, 2]] - original_corner[1, [0, 2]], outgoing)) + spacing)
+        if trim_in + previous_trim_out > incoming_length - 2.0 * spacing:
+            accepted_corners.append(None)
+            previous_trim_out = 0.0
+            continue
+        if trim_out > outgoing_length - 2.0 * spacing:
+            accepted_corners.append(None)
+            previous_trim_out = 0.0
+            continue
+        accepted_corners.append((candidate, trim_in, trim_out))
+        previous_trim_out = trim_out
+
+    result = [simplified[0].copy()]
+    for index, corner in enumerate(accepted_corners, start=1):
+        if corner is None:
+            result.append(simplified[index].copy())
+        else:
+            result.extend(corner[0][1:-1])
+    result.append(simplified[-1].copy())
+    smoothed = np.asarray(result, dtype=np.float64)
     if not _validate_rich_path(pathfinder, smoothed, None, config):
-        raise RuntimeError("平滑后的 NavMesh 连接路线超出可行走区域")
+        return simplified
     return smoothed
 
 

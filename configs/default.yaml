@@ -72,7 +72,7 @@ motion:
   # clothoid 几何积分、平滑和 NavMesh 检查的空间间隔（米）。
   curve_sample_spacing_m: 0.05
   # 是否平滑 NavMesh 折线路径；rich 模式只平滑动作间及终点连接，不简化 S 型动作本身。
-  # 平滑曲线必须通过 NavMesh 可行区检查，越界时拒绝该候选路线。
+  # 每个拐角单独检查；越界时该处保留原转角，整条结果仍需通过 NavMesh 检查。
   smooth_navmesh_corners: true
   # rich 模式按实际逐帧移动累计路程约束输出轨迹（米）。
   min_generated_route_length_m: 50.0
