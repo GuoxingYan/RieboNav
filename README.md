@@ -1,153 +1,61 @@
 # Habitat-GS 导航数据生成与验证
 
-源码按业务能力分包，入口和依赖方向见
-[代码架构说明](docs/architecture.md)。当前命令统一从 `scripts/navigation/`、`scripts/obstacles/`、`scripts/scene/`、`scripts/rendering/`、`scripts/tools/` 和 `scripts/environment/` 调用。
+## 项目能做什么
 
-室外场景导航数据生成与验证工具：从带颜色的 mesh 生成 NavMesh，结合 `cameras.json` 采集轨迹先验规划路线，并按运动学约束生成 D435 视角的 Gaussian RGB 视频、位姿 JSON、MCAP 和诊断图。丰富运动模式支持弧线掉头、S 弯、切向弧线及盲端倒车；正向段连接会尝试切向连续运动，候选不满足 NavMesh 或轨迹缓冲约束时回退到常规连接。
+本项目面向室外场景生成机器人导航数据，并检查路线和运动是否满足场景通行条件。它可以：
 
-## 快速开始
+- 根据场景网格构建可通行区域，为差速和阿克曼底盘生成导航路线。
+- 生成直行、转弯、倒车等运动轨迹，并支持静态障碍物挑战场景。
+- 使用 Habitat-GS 生成相机 RGB/深度数据、位姿、MCAP 和路线诊断结果。
+- 通过独立流程生成包含行人交互的动态避障数据。
 
-项目依赖本地原始场景数据和已构建的 Habitat-GS 环境 `cloudrobo-habitat-gs`。本地场景数据保存在被 Git 忽略的 `data/`，运行结果和报告保存在 `outputs/`。
+### 窄路轨迹标签
+
+双障碍窄路的结果会作为轨迹标签记录：`narrow_passage_detour` 表示门洞允许机器人通行，`narrow_passage_bypass` 表示门洞过窄、路线绕行。完整场景规则见 [静态障碍导航场景](docs/navigation-scenarios.md)。
+
+## 快速生成
+
+运行前需要准备 Habitat-GS 环境和本地场景数据，并确认 `configs/default.yaml` 中的场景目录与采集轨迹文件路径适用于当前机器。场景准备方法见 [部署与运行说明](docs/deployment.md)。
+
+生成并验证一条路线：
 
 ```bash
-cd /data/projects/RieboNav
 conda activate cloudrobo-habitat-gs
-
-# 由原始 mesh 与 Gaussian PLY 准备高分辨率场景；首次运行时执行
-python scripts/scene/prepare_scene.py --out data/scene_fullres
-
-# 准备 NavMesh（首次运行或参数改变后运行一次）
-bash scripts/environment/run_validation.sh --config configs/ackermann-50.yaml \
-  --scene-dir data/scene_fullres --bake-only --output outputs/ackermann-50
-
-# 阿克曼底盘生成 50 条 MCAP，并在成功后生成汇总 HTML
-bash scripts/environment/run_batch_50.sh configs/ackermann-50.yaml \
-  outputs/ackermann-50 data/scene_fullres
-# 输出：outputs/ackermann-50/route_0000..route_0049/*.mcap
-#       outputs/ackermann-50/summary.html
-
-# 使用默认配置生成一条路线并验证
 bash scripts/environment/run_validation.sh --config configs/default.yaml --single
-
-# 差速底盘全密度 50 条批量生成与 HTML 汇总
-bash scripts/environment/run_fullres_50.sh
-
-# 运行测试
-PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
-### 配置示例
-
-`configs/examples/` 提供可直接运行的完整示例配置，`configs/ackermann-50.yaml` 是 50 条阿克曼 MCAP 批次配置：
+使用全密度配置批量生成 50 条路线并创建汇总页：
 
 ```bash
-# 阿克曼底盘单条预验证：限制最小转弯半径，不能原地转向
-bash scripts/environment/run_validation.sh --config configs/examples/ackermann.yaml --single
-
-# 差速底盘旧行为：legacy 运动生成流程，用于和 rich 曲线运动对照
-bash scripts/environment/run_validation.sh --config configs/examples/legacy-differential.yaml --single
-
-# 动态避障：在路线中段放置圆柱并生成绕行轨迹
-bash scripts/environment/run_validation.sh --config configs/examples/avoidance-demo.yaml --single
-
-# 双障碍窄路：按配置随机生成通行或绕行门洞
-bash scripts/environment/run_validation.sh \
-  --config configs/scenarios/dongermen-narrow-detour.yaml --single
+bash scripts/environment/run_batch_50.sh \
+  configs/fullres-50.yaml outputs/fullres-50 data/scene_fullres
 ```
 
-示例文件均为完整配置，可直接复制后修改。重点对照 `motion.model`、`motion.generation_profile` 和 `avoidance.enabled`；运行前请根据本机数据位置调整 `scene.directory` 与 `navigation.camera_trajectory_file`。
+结果写入 `outputs/`。批量任务所需的场景文件和运行条件见 [部署与运行说明](docs/deployment.md)。
 
-### 批量生成与汇总
+## 代码架构
 
-`scripts/environment/run_batch_50.sh <配置> <输出目录> <场景目录>` 是通用 50 条入口。它复用已经存在的 NavMesh，逐条生成路线，并在整批成功后调用 `scripts/tools/summarize_results.py` 写出 `<输出目录>/summary.html`。脚本不会自动烘焙 NavMesh；首次准备场景时先用 `--bake-only` 烘焙，再运行批次。批次可中断后用同一命令续跑，已完成且文件齐全的路线会跳过；不要在输出目录中混用不同配置。需要从头重建时使用底层入口的 `--force`，它会覆盖已有路线结果。
+实现按业务能力放在 `src/`，命令行入口按任务放在 `scripts/`。脚本调用业务模块；业务模块不依赖脚本。
 
-阿克曼 50 条推荐流程使用 `configs/ackermann-50.yaml`：它打开 MCAP，保留相机轨迹先验过滤，并关闭耗时较高且不影响 MCAP 内容的俯视图和密度对比图。MCAP RGB 可选 `camera.mcap.rgb.encoding: jpeg|h264`，深度可选 `camera.mcap.depth.encoding: 32FC1|16UC1`；通用默认仍是 JPEG + 32FC1 以兼容未验证的播放器，而阿克曼批量配置显式采用 H.264 + 16UC1 并关闭 depth_preview，优先减少归档体积。16UC1 按 `scale_m` 解码为米，厘米量化的理论误差不超过 0.5 cm、量程约 655 m。`camera.depth_preview.enabled` 控制 Foxglove 灰度预览话题；`camera.depth_compression.enabled` 控制额外的 D32Z/zlib 无损深度副本，需下游按自定义格式解码。
-
-编码格式的体积和解码基准见 [MCAP 存储基准](docs/mcap-benchmark.md)。README 只保留默认格式和批量配置的推荐值，避免把一次性实验结果当作通用性能保证。
-
-每条成功路线会生成 `manifest.json`，批次根目录也会生成汇总 `manifest.json`，列出路径、文件大小、标签、帧数、相机及编码摘要。检索这些内容不需要打开 MCAP；manifest 是可重建索引，不替代 MCAP 内的原始消息。
-
-只重建汇总页而不重新生成数据：
-
-```bash
-/data/anaconda3/envs/cloudrobo-habitat-gs/bin/python scripts/tools/summarize_results.py \
-  --results outputs/ackermann-50 --output outputs/ackermann-50/summary.html
-```
-
-### 命令入口说明
-
-常用入口按职责分为环境准备、场景处理、导航生成和结果整理四类。环境脚本负责设置运行环境和批量调度，Python 入口负责具体处理：
-
-| 脚本 | 作用 | 典型用法 / 注意事项 |
-| --- | --- | --- |
-| `run_validation.sh` | 设置 Habitat-GS 所需的 Python、CUDA 动态库和线程环境，然后调用导航验证 CLI。支持单条、批量、NavMesh 烘焙、只刷新可视化等 CLI 参数。 | `bash scripts/environment/run_validation.sh --config configs/default.yaml --single`。这是底层运行入口，不会自动生成批次 HTML。 |
-| `run_batch_50.sh` | 通用 50 条批次入口：检查配置、场景和 NavMesh，调用 `run_validation.sh` 生成数据，成功后调用 Python 汇总器生成 `summary.html`。 | `bash scripts/environment/run_batch_50.sh <配置.yaml> <输出目录> <场景目录>`。可中断后续跑；汇总只在整批成功退出后执行。 |
-| `run_fullres_50.sh` | 默认使用 `configs/fullres-50.yaml` 和 `data/scene_fullres` 生成全密度差速路线。 | `bash scripts/environment/run_fullres_50.sh [配置.yaml] [输出目录]`。需要指定其他底盘和场景时使用通用批次入口。 |
-| `build_habitat_gs.sh` | 在项目指定 Conda/CUDA 环境中，从 `third_party/habitat-gs` 构建并安装 Habitat-GS。 | 仅在首次搭建或需要重建 Habitat-GS 依赖时运行；会执行本地软件包安装，日常生成数据不需要运行。 |
-| `migrate_local_data.sh` | 将旧 `deployment/` 下列出的本地场景、日志和结果目录移动到 `data/`，并跳过目标位置已存在的项目。 | `bash scripts/environment/migrate_local_data.sh [旧 deployment 目录]`。这是文件移动操作；运行前先检查源/目标目录及脚本列出的目录，不要用于生成数据。 |
-
-场景准备和结果汇总本身目前由 Python 入口完成：`scripts/scene/prepare_scene.py` 准备场景，`scripts/tools/summarize_results.py` 单独重建 HTML；这些 Python 入口没有额外的 `.sh` 包装脚本。
-
-## 目录结构
-
-```text
-configs/       运行配置，所有参数带中文说明；examples/ 和 scenarios/ 提供可直接运行的配置
-src/           按业务能力分包的 Python 实现（navigation、obstacles、generation、recording 等）
-scripts/       按职责划分的场景准备、导航、障碍物、渲染、工具和环境入口
-tests/         单元与回归测试
-docs/          完整使用说明、可视化说明、位姿规范和变更记录
-third_party/   Habitat-GS 构建补丁及资源配置
-data/          本地生成的场景、缓存、日志和诊断批次（忽略）
-outputs/       默认运行结果（忽略）
-```
-
-Python 源码按业务能力放在 `src/` 的子包中，各功能模块通过 `src` 包名导入；旧的根目录兼容入口已移除。
-
-## 输入与坐标
-
-原始数据不进入 Git。`scripts/scene/prepare_scene.py` 对 mesh 和 Gaussian PLY 使用相同裁剪范围，并将源 Z-up 坐标 `(x,y,z)` 转为 Habitat Y-up `(x,z,-y)`。更多参数、验证产物、运动模型及已知限制见 [完整使用说明](docs/deployment.md)。图像颜色、叠加图和坐标轴含义见 [可视化说明](docs/visualization.md)。
-
-## 运动生成
-
-`motion.generation_profile: rich` 使用可复现的批次动作排程生成弧线掉头、S 型转向、弧线切向运动和盲端倒车，并在 NavMesh 与 `cameras.json` 缓冲区内验证路线。差速底盘和阿克曼底盘都可以使用这些连续曲线动作；差异在于差速底盘可以在需要时低速原地调向，而阿克曼底盘必须满足 `motion.minimum_turn_radius_m`，也不能原地转向。正向运动段之间默认以 `motion.actions.tangent_connector_probability: 0.35` 的概率尝试匹配端点切线；连接候选通过 NavMesh、轨迹先验和底盘曲率约束检查后，会合并做统一速度规划。候选不可行时保留常规平滑连接及差速底盘的朝向调整行为，因此不保证每个拐角均连续转向。设为 `legacy` 可切换到旧路线运动模式。相关参数见 `configs/default.yaml`、`configs/fullres-5.yaml` 和 `configs/fullres-50.yaml`。
-
-### 轨迹标签与场景结果
-
-标签按整条轨迹汇总写入 `validation.json`、`navigation_poses.json` 和 MCAP 的 `/trajectory/tags`，一条轨迹可以同时包含多个标签。标签依据实际逐帧位姿、运动事件和场景规划结果判定，不是生成配置的默认值：
-
-| 标签 | 含义与判定 |
+| 目录 | 职责 |
 | --- | --- |
-| `straight_forward` | 朝向变化小于 5°、连续前进至少 2 米的直线段。 |
-| `straight_backward` | 朝向变化小于 5°、连续倒车至少 2 米的直线段。 |
-| `curved_trajectory_minor` | 有运动事件记录的弧线段，首尾净朝向变化为 15° 至小于 45°。 |
-| `curved_trajectory_moderate` | 弧线段首尾净朝向变化为 45° 至小于 90°。 |
-| `curved_trajectory_major` | 弧线段首尾净朝向变化不小于 90°，例如弧线掉头。 |
-| `in_place_rotation_minor` | 原地转向 15° 至小于 45°。 |
-| `in_place_rotation_moderate` | 原地转向 45° 至小于 90°。 |
-| `in_place_rotation_major` | 原地转向不小于 90°。 |
-| `elevation_change` | 轨迹位姿的最高与最低高度差不小于 0.15 米。 |
-| `narrow_passage_detour` | 双障碍物形成的窄路实际允许机器人通行；门洞净宽为本体宽度加 `0.5m` 至 `2m`。 |
-| `narrow_passage_bypass` | 双障碍物间距不足以安全通行，规划器自动绕行；门洞净宽为本体宽度减 `0.3m` 至加 `0.5m`。 |
+| `src/navigation/` | 路线规划、运动轨迹与避障 |
+| `src/obstacles/` | 静态场景和行人障碍 |
+| `src/simulation/` | Habitat 场景、传感器与模拟器 |
+| `src/generation/` | 单路线和批次生成流程 |
+| `src/recording/` | 视频、MCAP、位姿和清单写出 |
+| `src/visualization/` | 路线和场景结果可视化 |
+| `src/config/`、`src/core/` | 配置管理、共享几何和基础类型 |
+| `scripts/` | 场景、导航、障碍、渲染、环境和结果处理入口 |
 
-双障碍窄路使用场景类型 `narrow_passage_detour`。`navigation_scenarios.passage_classification` 是规划期分类：`passable` 表示允许通行，`bypass` 表示自动绕行，`random` 和 `scheduled` 用于选择这两类规划条件；它们不会直接写入轨迹标签。规划器完成判断后，最终只写入上表中的 `narrow_passage_detour` 或 `narrow_passage_bypass`。绕行路线还会检查机器人半宽、安全余量、NavMesh 可行性以及完整拼接路线的障碍净距。
+模块边界、调用关系和数据目录说明见 [代码架构](docs/architecture.md)。
 
-示例配置：
+## 相关文档
 
-```yaml
-navigation_scenarios:
-  fixed_type: narrow_passage_detour
-  passage_classification: scheduled
-  passage_schedule: [passable, bypass]
-```
-
-曲线标签只对生成器记录的弧线掉头、切向弧线和 S 弯事件判定；原地转向单独标为 `in_place_rotation_*`。没有达到判定阈值的类别不会写入，因而标签列表可能为空。
-
-## 动态行人验证
-
-项目提供 SMPL-X 行人代理胶囊碰撞检查、离线动态避障批量生成与 GaussianAvatar 渲染。入口、外部资产和运行方法见 [动态行人与避障数据生成](docs/dynamic-pedestrian-pipeline.md)；原型验证记录见 [动态行人验证说明](docs/dynamic-pedestrians.md)。场景、人体模型、driver 和渲染产物需在本机准备。
-
-批量结果的 HTML 汇总保存在相应输出目录（例如 `outputs/ackermann-50/summary.html`），属于本地输出，不会随仓库发布。
-
-## 版本
-
-当前版本标签：`v0.7.0-complex-turning`。此前版本包括 `v0.6.0-refactored`（项目目录重构）和 `v0.5.0-navmesh-complete`（NavMesh 导航流程打通）。功能变更见 [CHANGELOG](docs/changelog.md)。
+- [部署与运行说明](docs/deployment.md)：环境、场景准备、常用运行方式和输出内容。
+- [静态障碍导航场景](docs/navigation-scenarios.md)：障碍场景类型、窄路分类与标签。
+- [动态行人与避障数据生成](docs/dynamic-pedestrian-pipeline.md)：行人数据输入和生成流程。
+- [轨迹数据格式与标签规范](docs/pose-schema.md)：位姿、视频和轨迹标签格式。
+- [可视化结果判读](docs/visualization.md)：路线图、场景图和坐标显示。
+- [MCAP 编码基准](docs/mcap-benchmark.md)：编码格式与存储对比。
+- [功能修改记录](docs/changelog.md)：主要功能变更。
