@@ -1,7 +1,7 @@
 # Wanda Plaza / SanyaPo Habitat-GS 导航
 
-源码按业务能力分包，入口、依赖方向和旧脚本兼容路径见
-[代码架构说明](docs/architecture.md)。原有 `scripts/` 根目录命令继续可用。
+源码按业务能力分包，入口和依赖方向见
+[代码架构说明](docs/architecture.md)。当前命令统一从 `scripts/navigation/`、`scripts/obstacles/`、`scripts/scene/`、`scripts/rendering/`、`scripts/tools/` 和 `scripts/environment/` 调用。
 
 室外场景导航数据生成与验证工具：从带颜色的 mesh 生成 NavMesh，结合 `cameras.json` 采集轨迹先验规划路线，并按运动学约束生成 D435 视角的 Gaussian RGB 视频、位姿 JSON、MCAP 和诊断图。丰富运动模式支持弧线掉头、S 弯、切向弧线及盲端倒车；正向段连接会尝试切向连续运动，候选不满足 NavMesh 或轨迹缓冲约束时回退到常规连接。
 
@@ -10,7 +10,7 @@
 项目依赖 `data/Wanda Plaza/` 原始输入链接（当前指向 `/data/data/Wanda Plaza`）和已构建的 Habitat-GS 环境 `cloudrobo-habitat-gs`。本地生成场景与原始数据链接保存在被 Git 忽略的 `data/`，运行结果和报告保存在 `outputs/`。
 
 ```bash
-cd /data/projects/CloudRobo
+cd /data/projects/RieboNav
 conda activate cloudrobo-habitat-gs
 
 # 由原始 mesh 与 Gaussian PLY 准备高分辨率场景；首次运行时执行
@@ -64,9 +64,35 @@ bash scripts/environment/run_validation.sh --config configs/examples/legacy-diff
 
 # 动态避障：在路线中段放置圆柱并生成绕行轨迹
 bash scripts/environment/run_validation.sh --config configs/examples/avoidance-demo.yaml --single
+
+# 双障碍窄路：按配置随机生成通行或绕行门洞
+bash scripts/environment/run_validation.sh \
+  --config configs/scenarios/dongermen-narrow-detour.yaml --single
 ```
 
 示例文件均为完整配置，可直接复制后修改。重点对照 `motion.model`、`motion.generation_profile` 和 `avoidance.enabled`；运行前请根据本机数据位置调整 `scene.directory` 与 `navigation.camera_trajectory_file`。
+
+### 双障碍窄路场景
+
+窄路场景类型是 `narrow_passage_detour`，沿路线两侧放置两个障碍物。`navigation_scenarios.passage_classification` 控制规划期分类：
+
+| 配置值 | 含义 | 最终标签 |
+| --- | --- | --- |
+| `passable` | 门洞净宽随机为本体宽度加 `0.5m` 至 `2m`，允许通行 | `narrow_passage_detour` |
+| `bypass` | 门洞净宽随机为本体宽度减 `0.3m` 至加 `0.5m`，自动绕行 | `narrow_passage_bypass` |
+| `random` | 在上述两类中随机选择 | 按实际规划结果决定 |
+| `scheduled` | 按 `passage_schedule` 和批次索引轮换 | 按实际规划结果决定 |
+
+示例配置：
+
+```yaml
+navigation_scenarios:
+  fixed_type: narrow_passage_detour
+  passage_classification: scheduled
+  passage_schedule: [passable, bypass]
+```
+
+`passable` 和 `bypass` 是规划期分类；`narrow_passage_detour` 和 `narrow_passage_bypass` 是写入轨迹标签和验证报告的结果标签。绕行路线会检查机器人半宽、安全余量、NavMesh 可行性以及完整拼接路线的障碍净距。
 
 ### 批量生成与汇总
 
@@ -121,9 +147,9 @@ SanyaPo 当前 `point_cloud.ply` 是 17 个 float32 属性的 Gaussian 格式，
 ## 目录
 
 ```text
-configs/       运行配置，所有参数带中文说明；examples/ 提供可直接运行的学习示例
-src/           Python 实现模块（CLI、规划、运动、渲染、可视化、避障）
-scripts/       场景准备、运行、构建和结果汇总入口
+configs/       运行配置，所有参数带中文说明；examples/ 和 scenarios/ 提供可直接运行的配置
+src/           按业务能力分包的 Python 实现（navigation、obstacles、generation、recording 等）
+scripts/       按职责划分的场景准备、导航、障碍物、渲染、工具和环境入口
 tests/         单元与回归测试
 docs/          完整使用说明、可视化说明、位姿规范和变更记录
 third_party/   Habitat-GS 构建补丁及资源配置
@@ -131,7 +157,7 @@ data/          本地生成的场景、缓存、日志和诊断批次（忽略�
 outputs/       默认运行结果（忽略）
 ```
 
-Python 源码按你的目录要求直接放在 `src/`，没有额外的 `src/wanda_nav/` 层级。各功能模块通过 `src` 包名导入。
+Python 源码按业务能力放在 `src/` 的子包中，各功能模块通过 `src` 包名导入；旧的根目录兼容入口已移除。
 
 ## 输入与坐标
 

@@ -34,5 +34,5 @@ navigation_scenarios:
 
 核心实现位于 `src/obstacles/scenarios.py`、`src/obstacles/orchestration/`、
 `src/navigation/avoidance.py`、`src/navigation/planner.py` 与
-`src/generation/workflow.py`；旧根模块保留兼容导入。纯几何与场景规则测试
+`src/generation/workflow.py`。纯几何与场景规则测试
 位于 `tests/test_navigation_scenarios.py`。
