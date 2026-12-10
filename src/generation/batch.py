@@ -3,7 +3,9 @@
 
 import copy
 import json
+import time
 import traceback
+from contextlib import nullcontext
 
 import habitat_sim as hs
 import magnum as mn
@@ -37,6 +39,7 @@ def _failure_diagnostics(error):
 
 def run_batch(args, config):
     """按种子执行批次，复用可完成路线并汇总失败结果。"""
+    batch_started = time.perf_counter()
     if not isinstance(args, BatchOptions):
         args = BatchOptions.from_namespace(args)
     count = args.count if args.count is not None else config['generation']['trajectory_count']
@@ -48,6 +51,7 @@ def run_batch(args, config):
     preflight_enabled = bool(config.get("generation", {}).get(
         "preflight_before_render", True))
     scene_dir = args.scene_dir or resolve_path(config['scene']['directory'])
+    navmesh_started = time.perf_counter()
     navmesh_path = scene_dir / 'wanda.navmesh'
     navmesh_meta = scene_dir / 'wanda.navmesh.settings.json'
     nav = config['navmesh']
@@ -62,16 +66,7 @@ def run_batch(args, config):
                   or not navmesh_cache_matches(cached_navmesh, requested_navmesh))
     if needs_bake:
         bake_scene_navmesh(scene_dir, nav)
-    sim_config = hs.SimulatorConfiguration()
-    sim_config.scene_id = str((scene_dir / 'wanda.stage_config.json').resolve())
-    sim_config.enable_physics = False
-    sim_config.load_semantic_mesh = False
-    agent = hs.agent.AgentConfiguration()
-    agent.sensor_specifications = build_navigation_sensors(
-        config, hs, mn, include_depth=config['output'].get('mcap', False),
-        anchor_height=float(config['navigation'].get('camera_anchor_height_m', 0.0)),
-        include_topdown=(config['output'].get('gaussian_navmesh_overlay', False)
-                         and not args.bake_only), scene_dir=scene_dir)
+    navmesh_seconds = time.perf_counter() - navmesh_started
     pending = []
     route_dirs = []
     for index in range(count):
@@ -97,33 +92,95 @@ def run_batch(args, config):
         (run_args.output / 'effective_config.yaml').write_text(
             effective_config_text(args.config, current), encoding='utf-8')
         pending.append((index, run_args, current))
-    if pending:
-        with SimulatorSession(
-                factory=lambda: hs.Simulator(hs.Configuration(sim_config, [agent]))) as sim:
-            for index, run_args, current in pending:
-                print(f'[{index + 1}/{count}] start {run_args.output}', flush=True)
-                phase = "preflight" if preflight_enabled else "render"
-                try:
-                    if preflight_enabled:
-                        run_one(run_args, current, render_sim=sim,
-                                render_enabled=False)
-                    phase = "render"
-                    run_one(run_args, current, render_sim=sim,
-                            render_enabled=True)
-                    (run_args.output / 'failure.json').unlink(missing_ok=True)
-                except Exception as error:
-                    manifest_path = run_args.output / 'manifest.json'
-                    if manifest_path.exists():
-                        manifest_path.unlink()
-                    failure = {'trajectory_index': index, 'output': str(run_args.output),
-                               'phase': phase, 'error': repr(error),
-                               'diagnostics': _failure_diagnostics(error),
-                               'traceback': traceback.format_exc()}
-                    failures.append(failure)
-                    (run_args.output / 'failure.json').write_text(
-                        json.dumps(failure, ensure_ascii=False, indent=2), encoding='utf-8')
-                    print(f'[{index + 1}/{count}] FAILED: {error}', flush=True)
+    args.output.mkdir(parents=True, exist_ok=True)
+    prepared = []
+    planning_seconds = 0.0
+    for index, run_args, current in pending:
+        print(f'[{index + 1}/{count}] plan {run_args.output}', flush=True)
+        phase = "preflight" if preflight_enabled else "render"
+        planning_started = time.perf_counter()
+        try:
+            result = run_one(
+                run_args, current, render_enabled=False,
+                capture_prepared=True, write_preflight=preflight_enabled)
+            planning_seconds += time.perf_counter() - planning_started
+            prepared.append((index, run_args, current, result))
+        except Exception as error:
+            planning_seconds += time.perf_counter() - planning_started
+            failure = {'trajectory_index': index, 'output': str(run_args.output),
+                       'phase': phase, 'error': repr(error),
+                       'diagnostics': _failure_diagnostics(error),
+                       'traceback': traceback.format_exc()}
+            failures.append(failure)
+            (run_args.output / 'failure.json').write_text(
+                json.dumps(failure, ensure_ascii=False, indent=2), encoding='utf-8')
+            print(f'[{index + 1}/{count}] FAILED: {error}', flush=True)
+
+    simulator_seconds = 0.0
+    finalization_seconds = 0.0
+    rendered_count = 0
+    simulator_context = nullcontext(None)
+    if prepared and not args.bake_only:
+        sim_config = hs.SimulatorConfiguration()
+        sim_config.scene_id = str((scene_dir / 'wanda.stage_config.json').resolve())
+        sim_config.enable_physics = False
+        sim_config.load_semantic_mesh = False
+        agent = hs.agent.AgentConfiguration()
+        agent.sensor_specifications = build_navigation_sensors(
+            config, hs, mn, include_depth=config['output'].get('mcap', False),
+            anchor_height=float(config['navigation'].get(
+                'camera_anchor_height_m', 0.0)),
+            include_topdown=(config['output'].get('gaussian_navmesh_overlay', False)
+                             and not args.bake_only), scene_dir=scene_dir)
+        simulator_started = time.perf_counter()
+        simulator_context = SimulatorSession(
+            factory=lambda: hs.Simulator(hs.Configuration(sim_config, [agent])))
+        simulator_seconds = time.perf_counter() - simulator_started
+
+    with simulator_context as sim:
+        for index, run_args, current, result in prepared:
+            phase = "render"
+            try:
+                route_performance = result.report.setdefault("performance", {})
+                route_performance.update({
+                    "batch_navmesh_cache_or_bake_seconds": navmesh_seconds,
+                    "batch_route_planning_seconds": planning_seconds,
+                    "batch_simulator_initialization_seconds": simulator_seconds,
+                })
+                render_started = time.perf_counter()
+                run_one(run_args, current, render_sim=sim,
+                        render_enabled=True,
+                        prepared_route=result.prepared_route)
+                finalization_seconds += time.perf_counter() - render_started
+                if not args.bake_only:
+                    rendered_count += 1
+                (run_args.output / 'failure.json').unlink(missing_ok=True)
+            except Exception as error:
+                finalization_seconds += time.perf_counter() - render_started
+                manifest_path = run_args.output / 'manifest.json'
+                if manifest_path.exists():
+                    manifest_path.unlink()
+                failure = {'trajectory_index': index, 'output': str(run_args.output),
+                           'phase': phase, 'error': repr(error),
+                           'diagnostics': _failure_diagnostics(error),
+                           'traceback': traceback.format_exc()}
+                failures.append(failure)
+                (run_args.output / 'failure.json').write_text(
+                    json.dumps(failure, ensure_ascii=False, indent=2), encoding='utf-8')
+                print(f'[{index + 1}/{count}] FAILED: {error}', flush=True)
     write_batch_manifest(args.output, route_dirs)
+    batch_performance = {
+        "navmesh_cache_or_bake_seconds": navmesh_seconds,
+        "route_planning_seconds": planning_seconds,
+        "simulator_initialization_seconds": simulator_seconds,
+        "route_finalization_seconds": finalization_seconds,
+        "total_seconds": time.perf_counter() - batch_started,
+        "planned_route_count": len(prepared),
+        "rendered_route_count": rendered_count,
+    }
+    (args.output / 'batch_performance.json').write_text(
+        json.dumps(batch_performance, ensure_ascii=False, indent=2),
+        encoding='utf-8')
     if failures:
         (args.output / 'failures.json').write_text(
             json.dumps(failures, ensure_ascii=False, indent=2), encoding='utf-8')

@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from src.generation.render import _remove_render_obstacles, _validate_rgb_quality
+from src.generation.render import (_remove_render_obstacles,
+                                  _render_timing_summary,
+                                  _validate_rgb_quality)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +96,13 @@ class PipelineLifecycleTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("RuntimeError", result.stderr)
+
+    def test_render_timing_summary_separates_sensor_and_recording_cost(self):
+        """逐帧传感器耗时与录制循环总耗时应分别报告。"""
+        timing = _render_timing_summary([0.1, 0.2], 0.5)
+        self.assertAlmostEqual(timing["sensor_render_seconds"], 0.3)
+        self.assertAlmostEqual(timing["recording_loop_seconds"], 0.5)
+        self.assertAlmostEqual(timing["recording_overhead_seconds"], 0.2)
 
 
 if __name__ == "__main__":

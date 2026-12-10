@@ -33,7 +33,7 @@ from src.obstacles.orchestration import build_edge_follow_scenario
 from src.obstacles.placement import vary_scenario_placement_candidate
 from src.recording.manifest import build_route_manifest, write_json_atomic
 from src.navigation.motion_primitives import classify_trajectory_tags
-from src.generation.types import GenerationResult, RouteRequest
+from src.generation.types import GenerationResult, PreparedRoute, RouteRequest
 from src.generation.render import (RenderContext, render_and_record,
                                    _remove_render_obstacles, _validate_rgb_quality)
 from src.generation.report import build_final_report
@@ -229,16 +229,108 @@ def _plan_static_scenario_candidate(pathfinder, scenario, points, config,
 
 
 
-def _run_route_impl(args, config, render_sim=None, render_enabled=True):
+def _render_prepared_visualizations(prepared_route, render_sim=None):
+    """根据路线配置输出俯视图和可选的 Gaussian/NavMesh 叠加图。"""
+    config = prepared_route.config
+    output_dir = prepared_route.output_dir
+    if (config["output"].get("trajectory_topdown", True)
+            or config["output"].get("mesh_navmesh_overlay", True)):
+        topdown_plots(
+            prepared_route.pathfinder, prepared_route.points,
+            prepared_route.frames, prepared_route.scene_dir, output_dir,
+            config, prepared_route.island, prepared_route.obstacle,
+            prepared_route.scenario_obstacles_data)
+    if (config["output"].get("gaussian_navmesh_overlay", False)
+            and not prepared_route.args.bake_only):
+        if render_sim is None:
+            raise RuntimeError(
+                "Gaussian 正交分块俯视需要复用已注册 topdown_rgb 的 Simulator")
+        import matplotlib
+        matplotlib.use("Agg")
+        world_bounds = np.asarray(prepared_route.pathfinder.get_bounds(),
+                                  dtype=np.float64)
+        islands = []
+        for island_id in range(prepared_route.pathfinder.num_islands):
+            triangles = np.asarray(
+                prepared_route.pathfinder.build_navmesh_vertices(island_id)
+            ).reshape(-1, 3, 3)
+            if len(triangles):
+                islands.append((island_id, triangles))
+        topdown_rgb, topdown_extent = render_ground_sliced_gaussian_topdown(
+            render_sim, islands, config, world_bounds)
+        restore_state = hs.AgentState()
+        restore_state.position = mn.Vector3(
+            *prepared_route.frames[-1][0].tolist())
+        restore_state.rotation = yaw_quaternion(prepared_route.frames[-1][1])
+        render_sim.initialize_agent(0, restore_state)
+        Image.fromarray(topdown_rgb).save(
+            output_dir / "gaussian_topdown_raw.png")
+        width = int(config["visualization"]["image_width_px"])
+        height = int(config["visualization"]["image_height_px"])
+        projected = [
+            (idx, project_navmesh_world_to_topdown_pixels(
+                tri, topdown_extent, width, height))
+            for idx, tri in islands]
+        save_gaussian_navmesh_overlay(
+            topdown_rgb, projected,
+            (-0.5, width - 0.5, -0.5, height - 0.5),
+            output_dir / "gaussian_navmesh_topdown.png", config)
+
+
+def _finish_prepared_route(prepared_route, render_sim=None):
+    """复用已验收路线完成可视化、渲染、记录和最终清单写出。"""
+    report = prepared_route.report
+    report.pop("generation_phase", None)
+    visual_started = time.perf_counter()
+    _render_prepared_visualizations(prepared_route, render_sim=render_sim)
+    report.setdefault("performance", {})["visualization_seconds"] = (
+        time.perf_counter() - visual_started)
+    render_started = time.perf_counter()
+    render_and_record(RenderContext(
+        args=prepared_route.args, config=prepared_route.config,
+        scene_dir=prepared_route.scene_dir,
+        navmesh_path=prepared_route.navmesh_path,
+        output_dir=prepared_route.output_dir, frames=prepared_route.frames,
+        obstacle=prepared_route.obstacle,
+        scenario_obstacles_data=prepared_route.scenario_obstacles_data,
+        trajectory_height=prepared_route.trajectory_height,
+        trajectory_tags=prepared_route.trajectory_tags,
+        path=prepared_route.path,
+        motion_diagnostics=prepared_route.motion_diagnostics,
+        report=report, render_sim=render_sim))
+    performance = report.setdefault("performance", {})
+    performance["render_and_record_seconds"] = time.perf_counter() - render_started
+    performance["route_total_seconds"] = time.perf_counter() - prepared_route.started_at
+    if prepared_route.config["output"].get("validation_json", True):
+        (prepared_route.output_dir / "validation.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json_atomic(
+        prepared_route.output_dir / "manifest.json",
+        build_route_manifest(prepared_route.output_dir,
+                             prepared_route.config, report))
+    print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+    return report
+
+
+def _run_route_impl(args, config, render_sim=None, render_enabled=True,
+                    prepared_route=None, capture_prepared=False,
+                    write_preflight=True):
     """执行单条路线的规划、可选渲染、产物写出和验证。"""
+    if prepared_route is not None:
+        return _finish_prepared_route(prepared_route, render_sim=render_sim)
+    route_started = time.perf_counter()
+    scene_started = time.perf_counter()
     scene = prepare_scene(args.scene_dir, config)
     scene_dir, stage_config = scene.directory, scene.stage
     output_dir = args.output
     output_dir.mkdir(parents=True, exist_ok=True)
     collision_mesh, navmesh_path = scene.collision_mesh, scene.navmesh
     report = {"config_file": str(args.config.resolve()), "scene_dir": str(scene_dir.resolve())}
+    performance = report.setdefault("performance", {})
+    performance["scene_setup_seconds"] = time.perf_counter() - scene_started
 
     nav = config["navmesh"]
+    navmesh_started = time.perf_counter()
     settings = build_navmesh_settings(nav, hs)
     effective_agent_radius = float(settings.agent_radius)
     if config["scene"]["bake_navmesh"] and not args.skip_bake:
@@ -259,6 +351,9 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True):
     if pathfinder.navigable_area <= 10:
         raise RuntimeError(
             f"NavMesh 可导航面积不足：{pathfinder.navigable_area:.3f} m^2，要求大于 10 m^2")
+    performance["navmesh_load_or_bake_seconds"] = (
+        time.perf_counter() - navmesh_started)
+    planning_started = time.perf_counter()
     largest_island = int(np.argmax([pathfinder.island_area(i) for i in range(pathfinder.num_islands)]))
     generation_profile = config["motion"].get("generation_profile", "rich")
     motion_diagnostics = None
@@ -576,71 +671,55 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True):
                              else "configured_or_navmesh_sample"),
     }
     report["camera_trajectory_density_filter"] = density_report
-    if (render_enabled and (config["output"].get("trajectory_topdown", True)
-            or config["output"].get("mesh_navmesh_overlay", True))):
-        topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island,
-                      obstacle, scenario_obstacles_data)
-
-    if (render_enabled and config["output"].get("gaussian_navmesh_overlay", False)
-            and not args.bake_only):
-        import matplotlib
-        matplotlib.use("Agg")
-        world_bounds = np.asarray(pathfinder.get_bounds(), dtype=np.float64)
-        islands = []
-        for island_id in range(pathfinder.num_islands):
-            triangles = np.asarray(pathfinder.build_navmesh_vertices(island_id)).reshape(-1, 3, 3)
-            if len(triangles):
-                islands.append((island_id, triangles))
-        if render_sim is None:
-            raise RuntimeError("Gaussian 正交分块俯视需要复用已注册 topdown_rgb 的 Simulator")
-        topdown_rgb, topdown_extent = render_ground_sliced_gaussian_topdown(
-            render_sim, islands, config, world_bounds)
-        restore_state = hs.AgentState()
-        restore_state.position = mn.Vector3(*frames[-1][0].tolist())
-        restore_state.rotation = yaw_quaternion(frames[-1][1])
-        render_sim.initialize_agent(0, restore_state)
-        Image.fromarray(topdown_rgb).save(output_dir / "gaussian_topdown_raw.png")
-        width = int(config["visualization"]["image_width_px"])
-        height = int(config["visualization"]["image_height_px"])
-        projected = [(idx, project_navmesh_world_to_topdown_pixels(tri, topdown_extent, width, height))
-                     for idx, tri in islands]
-        save_gaussian_navmesh_overlay(
-            topdown_rgb, projected, (-0.5, width - 0.5, -0.5, height - 0.5),
-            output_dir / "gaussian_navmesh_topdown.png", config)
-
     preparation_file = scene_dir / "preparation.json"
     report = build_final_report(report, config, preparation_file,
                                 hs.__version__, hs.cuda_enabled)
-    if not render_enabled:
-        report["generation_phase"] = "preflight"
-        (output_dir / "preflight.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
-        return report
-    render_and_record(RenderContext(
-        args=args, config=config, scene_dir=scene_dir, navmesh_path=navmesh_path,
-        output_dir=output_dir, frames=frames, obstacle=obstacle,
-        scenario_obstacles_data=scenario_obstacles_data,
+    performance = report.setdefault("performance", {})
+    performance["route_preparation_seconds"] = (
+        time.perf_counter() - planning_started)
+    performance["route_total_seconds"] = time.perf_counter() - route_started
+    prepared = PreparedRoute(
+        args=args, config=config, scene_dir=scene_dir,
+        navmesh_path=navmesh_path, pathfinder=pathfinder, island=island,
+        output_dir=output_dir, points=points, frames=frames,
+        obstacle=obstacle, scenario_obstacles_data=scenario_obstacles_data,
         trajectory_height=trajectory_height, trajectory_tags=trajectory_tags,
         path=path, motion_diagnostics=motion_diagnostics, report=report,
-        render_sim=render_sim))
-    if config["output"].get("validation_json", True):
-        (output_dir / "validation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_json_atomic(output_dir / "manifest.json",
-                      build_route_manifest(output_dir, config, report))
-    print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
-    return report
+        started_at=route_started)
+    if not render_enabled:
+        if write_preflight:
+            report["generation_phase"] = "preflight"
+            (output_dir / "preflight.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+        if capture_prepared:
+            return report, prepared
+        return report
+    return _finish_prepared_route(prepared, render_sim=render_sim)
 
 
 def run_route(request: RouteRequest, config, simulator=None,
-              render_enabled=True) -> GenerationResult:
+              render_enabled=True, prepared_route=None,
+              capture_prepared=False, write_preflight=True) -> GenerationResult:
     """用不可变请求执行单路线，并返回写出路径及诊断报告。"""
-    report = _run_route_impl(request, config, render_sim=simulator,
-                             render_enabled=render_enabled)
-    return GenerationResult(output_dir=request.output, report=report)
+    result = _run_route_impl(
+        request, config, render_sim=simulator, render_enabled=render_enabled,
+        prepared_route=prepared_route, capture_prepared=capture_prepared,
+        write_preflight=write_preflight)
+    if capture_prepared:
+        report, prepared = result
+    else:
+        report, prepared = result, None
+    return GenerationResult(output_dir=request.output, report=report,
+                            prepared_route=prepared)
 
 
-def run_one(args, config, render_sim=None, render_enabled=True):
+def run_one(args, config, render_sim=None, render_enabled=True,
+            prepared_route=None, capture_prepared=False,
+            write_preflight=True):
     """适配旧命令对象与原有无返回值的单路线入口。"""
-    return run_route(RouteRequest.from_namespace(args), config,
-                     simulator=render_sim, render_enabled=render_enabled)
+    result = run_route(
+        RouteRequest.from_namespace(args), config, simulator=render_sim,
+        render_enabled=render_enabled, prepared_route=prepared_route,
+        capture_prepared=capture_prepared, write_preflight=write_preflight)
+    return result if capture_prepared else None

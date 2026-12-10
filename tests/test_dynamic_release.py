@@ -91,7 +91,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_resample_frames_uses_timestamps_and_unwraps_yaw(self):
         """输出帧按目标时间采样，跨越角度边界时不反向旋转。"""
-        from scripts.obstacles.run_pedestrian_crossing_batch import _resample_frames
+        from src.navigation.trajectory import _resample_frames
         frames = [(np.array([0., 0., 0.]), 3., 0.),
                   (np.array([2., 0., 0.]), -3., 1.)]
         result = _resample_frames(frames, 2.)
@@ -101,7 +101,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_render_frames_reject_collisions_after_resampling(self):
         """输出轨迹重新碰撞时不得沿用控制轨迹的成功报告。"""
-        from scripts.obstacles.run_pedestrian_crossing_batch import _validate_render_frames
+        from src.obstacles.pedestrians.collision import _validate_render_frames
         frames = [(np.array([-1., 0., 0.]), 0., 0.),
                   (np.array([1., 0., 0.]), 0., 1.)]
         tracks = [{"capsules": np.array([[[0., 0., 0., 0., 0., 0., .3]],
@@ -120,7 +120,7 @@ class DynamicReleaseTest(unittest.TestCase):
 
     def test_retry_does_not_overwrite_existing_case(self):
         """重试目录已存在时保留其全部内容。"""
-        from scripts.obstacles.run_pedestrian_crossing_batch import run_case
+        from src.generation.cases.pedestrian_crossing import run_case
         with tempfile.TemporaryDirectory() as directory:
             existing = Path(directory) / "resample_01/case_0000"
             existing.mkdir(parents=True)

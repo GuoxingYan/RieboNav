@@ -44,7 +44,10 @@ class GenerationWorkflowTest(unittest.TestCase):
             result = run_route(request, {"navigation": {}}, simulator="borrowed")
         self.assertEqual(result.output_dir, Path("route"))
         self.assertEqual(result.report, {"route": "ok"})
-        impl.assert_called_once_with(request, {"navigation": {}}, render_sim="borrowed")
+        impl.assert_called_once_with(
+            request, {"navigation": {}}, render_sim="borrowed",
+            render_enabled=True, prepared_route=None,
+            capture_prepared=False, write_preflight=True)
 
     def test_legacy_entry_keeps_none_return(self):
         """旧入口仍返回空值并传递共享仿真对象。"""
@@ -54,6 +57,29 @@ class GenerationWorkflowTest(unittest.TestCase):
             self.assertIsNone(run_one(args, {}, render_sim="borrowed"))
         self.assertIsInstance(impl.call_args.args[0], RouteRequest)
         self.assertEqual(impl.call_args.kwargs["render_sim"], "borrowed")
+
+    def test_route_api_captures_and_reuses_prepared_route(self):
+        """路线 API 可将预检产物传回调用方并交给正式渲染阶段复用。"""
+        request = RouteRequest(Path("config.yaml"), None,
+                               Path("route"), True, False)
+        prepared = object()
+        with patch("src.generation.workflow._run_route_impl",
+                   return_value=({"route": "ok"}, prepared)) as impl:
+            result = run_route(request, {}, render_enabled=False,
+                               capture_prepared=True)
+        self.assertEqual(result.report, {"route": "ok"})
+        self.assertIs(result.prepared_route, prepared)
+        impl.assert_called_once_with(
+            request, {}, render_sim=None, render_enabled=False,
+            prepared_route=None, capture_prepared=True,
+            write_preflight=True)
+
+        with patch("src.generation.workflow._run_route_impl",
+                   return_value={"route": "rendered"}) as impl:
+            rendered = run_route(request, {}, prepared_route=prepared)
+        self.assertEqual(rendered.report, {"route": "rendered"})
+        self.assertIsNone(rendered.prepared_route)
+        self.assertIs(impl.call_args.kwargs["prepared_route"], prepared)
 
     def test_batch_options_ignore_command_only_fields(self):
         """批次请求只保存生成所需参数，不保留原命令对象。"""

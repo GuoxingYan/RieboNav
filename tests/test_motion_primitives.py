@@ -236,7 +236,7 @@ class MotionPrimitivesTest(unittest.TestCase):
         self.assertLessEqual(float(speeds.max()), 3.0 + 1e-8)
 
     def test_trajectory_tags_follow_existing_angle_thresholds(self):
-        """验证轨迹级弧线标签按净航向角阈值归类且不创造新标签。"""
+        """验证轨迹级弧线标签按事件累计转向角阈值归类。"""
         frames = [(np.array([float(index), 0.0, 0.0]),
                    math.radians(60.0) * index / 10.0, index * 0.1)
                   for index in range(11)]
@@ -254,7 +254,7 @@ class MotionPrimitivesTest(unittest.TestCase):
         s_tags = classify_trajectory_tags(
             s_frames, [{"type": "s_curve", "start_frame": 0,
                         "end_frame": len(s_frames) - 1}])
-        self.assertFalse(any(tag.startswith("curved_trajectory_") for tag in s_tags))
+        self.assertIn("curved_trajectory_major", s_tags)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,30 @@ class GenerationResult:
 
     output_dir: Path
     report: dict[str, Any]
+    prepared_route: Any | None = None
+
+
+@dataclass(frozen=True)
+class PreparedRoute:
+    """保存已完成规划和验收、等待渲染写出的路线运行状态。"""
+
+    args: RouteRequest
+    config: dict[str, Any]
+    scene_dir: Path
+    navmesh_path: Path
+    pathfinder: Any
+    island: int
+    output_dir: Path
+    points: Any
+    frames: list
+    obstacle: Any
+    scenario_obstacles_data: list
+    trajectory_height: float
+    trajectory_tags: list
+    path: Any
+    motion_diagnostics: Any
+    report: dict[str, Any]
+    started_at: float
 
 
 @dataclass(frozen=True)

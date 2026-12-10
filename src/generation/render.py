@@ -70,6 +70,17 @@ def _validate_rgb_quality(image_stds):
         raise RuntimeError(f"RGB 帧变化不足：标准差中位数为 {median:.3f}，要求大于 10")
 
 
+def _render_timing_summary(render_times, recording_loop_seconds):
+    """拆分传感器采集时间与录制循环内的编码和写盘开销。"""
+    sensor_seconds = float(np.sum(render_times))
+    loop_seconds = float(recording_loop_seconds)
+    return {
+        "sensor_render_seconds": sensor_seconds,
+        "recording_loop_seconds": loop_seconds,
+        "recording_overhead_seconds": max(0.0, loop_seconds - sensor_seconds),
+    }
+
+
 def render_and_record(context: RenderContext):
     """使用明确上下文完成渲染、视频与 MCAP，以及相机报告。"""
     args = context.args
@@ -125,6 +136,7 @@ def render_and_record(context: RenderContext):
                 "fy": camera["width"] / (2 * math.tan(math.radians(camera["hfov_deg"]) / 2)),
                 "cx": (camera["width"] - 1) / 2, "cy": (camera["height"] - 1) / 2,
             }
+            recording_started = time.perf_counter()
             with TrajectoryRecorder(
                     output_dir, output_dir.name, config["output"], camera_info,
                     config["motion"]["fps"], metadata={
@@ -170,6 +182,7 @@ def render_and_record(context: RenderContext):
                         frame_records[-1]["xyzw"], index)
                     if index % 100 == 0:
                         print(f"Rendered {index}/{len(frames)} frames", flush=True)
+            recording_loop_seconds = time.perf_counter() - recording_started
         finally:
             _remove_render_obstacles(sim, render_obstacle, scenario_render_obstacles)
             session.close()
@@ -183,6 +196,8 @@ def render_and_record(context: RenderContext):
                               "cx": (camera["width"] - 1) / 2, "cy": (camera["height"] - 1) / 2,
                               "height_m": config["motion"]["camera_height_m"],
                               "note": "标称 RGB FoV 的针孔近似，无畸变，不是逐机标定内参"})
+        report.setdefault("performance", {}).update(
+            _render_timing_summary(render_times, recording_loop_seconds))
         if config["output"].get("poses_json", True):
             pose_data = {
                 "coordinate_frame": {
