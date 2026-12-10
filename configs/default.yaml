@@ -104,6 +104,8 @@ motion:
     dead_end_max_length_m: 20.0
     # 盲端前向探测的采样间隔（米）。
     dead_end_probe_spacing_m: 0.5
+    # rich 动作终点连接失败时，最多轮换多少个采集轨迹终点候选。
+    capture_goal_attempts: 8
     # 机器人在盲端停留时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
@@ -148,8 +150,6 @@ navigation_scenarios:
     obstacle_goal_bypass: 1.0
     # 放置双障碍窄路并按门洞宽度判定通行或绕行的权重。
     narrow_passage_detour: 1.0
-    # 沿 NavMesh 可行区域边缘生成路线的权重。
-    edge_follow: 1.0
     # 在原路线附近放置障碍并规划绕行的权重。
     near_obstacle_avoid: 1.0
   # 静态障碍模型资源目录，相对路径以项目根目录为基准。
@@ -170,6 +170,8 @@ navigation_scenarios:
   near_obstacle_lateral_offset_m: 0.8
   # 障碍物放置位置的随机扰动上限（米）。
   placement_jitter_m: 0.1
+  # 当前障碍物布局不可行时，沿同一基础路线重新选择位置的次数。
+  placement_attempts: 6
   # 程序化障碍代理的平面半径（米）。
   proxy_radius_m: 0.35
   # 程序化障碍代理的高度（米）。
@@ -182,8 +184,8 @@ navigation_scenarios:
   trigger_distance_m: 2.0
   # 在机器人半宽之外额外要求的障碍安全净距（米）。
   safety_margin_m: 0.25
-  # 局部绕行路线平滑时额外预留的障碍净距（米）。
-  trajectory_smoothing_margin_m: 0.7
+  # A* 初始曲线预留净距（米）；从物理安全净距起步，曲线检查失败后按 0.15 米递增。
+  trajectory_smoothing_margin_m: 0.0
   # 障碍物绕行 A* 网格分辨率（米）。
   grid_resolution_m: 0.15
   # A* 相对原路线两侧的最大搜索走廊宽度（米）。
@@ -192,10 +194,6 @@ navigation_scenarios:
   max_search_cells: 250000
   # 障碍物前后用于构造局部绕行连接段的接近距离（米）。
   detour_approach_m: 0.75
-  # edge_follow 路线与 NavMesh 边界保持的间距（米）。
-  edge_distance_m: 0.6
-  # edge_follow 边界路线的采样间距（米）。
-  edge_sample_spacing_m: 0.5
   # 障碍净距不足时最多增加平滑余量并重规划的次数。
   max_clearance_replans: 5
 
@@ -234,12 +232,16 @@ output:
 
 # 批量生成控制：每条路线分别输出视频、JSON 和俯视图。
 generation:
+  # 是否先执行无渲染预检；失败路线只写 failure.json，不消耗完整渲染时间。
+  preflight_before_render: true
   # 要生成的导航轨迹条数；每条使用 seed + 条目索引，输出到 route_0000 等目录。
   trajectory_count: 50
   # mixed 批次同时包含单动作与组合动作；也可指定 single 或 composite。
   composition_mode: mixed
   # mixed 模式中组合动作轨迹占比；50 条默认批次中排程为 35 条。
   composite_fraction: 0.70
+  # 可选差速原地旋转角度排程；按批次索引循环，空列表表示不额外插入旋转动作。
+  in_place_rotation_angles_deg: []
   # 每个动作幅度等级最多更换位置与路线的尝试次数。
   action_attempts_per_scale: 20
 

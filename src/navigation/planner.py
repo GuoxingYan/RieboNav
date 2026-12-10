@@ -61,7 +61,7 @@ def sample_triangle_point(triangles, weights, rng):
 
 
 
-def append_capture_goal(pathfinder, points, config, seed):
+def append_capture_goal(pathfinder, points, config, seed, candidate_offset=0):
     """以采集轨迹点作为丰富轨迹终点，并用 NavMesh 最短连接补齐末段。"""
     camera_prior = load_camera_trajectory(config)
     nav = config["navigation"]
@@ -80,7 +80,9 @@ def append_capture_goal(pathfinder, points, config, seed):
     order = np.argsort(distances)
     rng = np.random.default_rng(int(seed) ^ 0xA11CE)
     selected = None
-    for index in order[:min(len(order), 80)]:
+    candidate_offset = max(0, int(candidate_offset))
+    candidate_order = order[candidate_offset:min(len(order), candidate_offset + 80)]
+    for index in candidate_order:
         goal = same_island[index]
         connector = hs.ShortestPath()
         connector.requested_start = route[-1]
@@ -95,6 +97,12 @@ def append_capture_goal(pathfinder, points, config, seed):
         raise RuntimeError("无法将丰富轨迹连接到 5 m 采集轨迹缓冲内的采集点终点")
     goal, connector = selected
     connector_points = np.asarray(connector.points, dtype=np.float32)
+    minimum_connector_length = max(
+        1e-3, float(config["motion"].get("curve_sample_spacing_m", 0.05)) * 0.1)
+    if (len(connector_points) < 2
+            or _path_length(connector_points) <= minimum_connector_length):
+        # 亚厘米吸附误差不值得重新参数化整条 rich 轨迹，否则短末段会压低全程速度。
+        return route, np.empty((0, 3), dtype=np.float32)
     if config["motion"].get("smooth_navmesh_corners", True):
         connector_points = _smooth_navmesh_connector(
             pathfinder, connector_points, config).astype(np.float32)
@@ -258,6 +266,37 @@ def _legacy_build_motion(pathfinder, points, config):
     return frames
 
 
+def prepend_scheduled_in_place_rotation(frames, config):
+    """按批次角度表在路线起点插入差速原地转向，再恢复路线原朝向行驶。"""
+    schedule = config.get("generation", {}).get(
+        "in_place_rotation_angles_deg", [])
+    if not schedule:
+        return list(frames)
+    if config.get("motion", {}).get("model", "differential_drive") != "differential_drive":
+        raise ValueError("Ackermann 底盘不支持差速原地旋转排程")
+    if not frames:
+        raise ValueError("原地旋转排程需要至少一帧路线")
+    batch_index = int(config.get("generation", {}).get("batch_index", 0))
+    angle_deg = float(schedule[batch_index % len(schedule)])
+    if not 15.0 <= angle_deg <= 180.0:
+        raise ValueError("原地旋转角度必须位于 15 至 180 度")
+    motion = config["motion"]
+    dt = 1.0 / float(motion["fps"])
+    base_yaw = float(frames[0][1])
+    initial_yaw = base_yaw - math.radians(angle_deg)
+    rotation_yaws = yaw_steps(
+        initial_yaw, base_yaw, float(motion["angular_speed_radps"]), dt)
+    position = np.asarray(frames[0][0], dtype=np.float32).copy()
+    result = [(position.copy(), initial_yaw, 0.0)]
+    for index, yaw in enumerate(rotation_yaws, start=1):
+        result.append((position.copy(), float(yaw), index * dt))
+    rotation_duration = len(rotation_yaws) * dt
+    result.extend((np.asarray(point, dtype=np.float32).copy(), float(yaw),
+                   float(timestamp) + rotation_duration)
+                  for point, yaw, timestamp in frames[1:])
+    return result
+
+
 def _shortest_path(pathfinder, start, goal):
     """获取同一 NavMesh 连通岛内两点间的 Habitat 测地连接路径。"""
     path = hs.ShortestPath()
@@ -293,10 +332,38 @@ def _simplify_navmesh_path(pathfinder, points, spacing_m=0.1):
     return np.asarray(simplified, dtype=np.float64)
 
 
-def _smooth_navmesh_connector(pathfinder, points, config):
+def _polyline_clear_of_obstacles(points, obstacle_constraints):
+    """连续检查折线各线段到障碍代理中心的距离是否满足硬净距。"""
+    route = np.asarray(points, dtype=np.float64)
+    obstacles = np.asarray(obstacle_constraints, dtype=np.float64).reshape(-1, 4)
+    if not len(obstacles):
+        return True
+    segments = list(zip(route[:-1], route[1:]))
+    if not segments:
+        segments = [(route[0], route[0])]
+    for first, second in segments:
+        delta = second[[0, 2]] - first[[0, 2]]
+        denominator = max(float(np.dot(delta, delta)), 1e-12)
+        for obstacle in obstacles:
+            center = obstacle[[0, 2]]
+            fraction = float(np.clip(np.dot(center - first[[0, 2]], delta)
+                                     / denominator, 0.0, 1.0))
+            closest = first[[0, 2]] + fraction * delta
+            distance = float(np.linalg.norm(closest - center))
+            if distance < float(obstacle[3]) - 1e-3:
+                return False
+    return True
+
+
+def _smooth_navmesh_connector(pathfinder, points, config,
+                              obstacle_constraints=None):
     """逐个平滑连接路线拐角，局部失败时保留原转角并复核整条路线。"""
     motion = config["motion"]
+    original = np.asarray(points, dtype=np.float64)
     simplified = _simplify_navmesh_path(pathfinder, points)
+    constraints = (obstacle_constraints if obstacle_constraints is not None else [])
+    if not _polyline_clear_of_obstacles(simplified, constraints):
+        return original
     if not motion.get("smooth_navmesh_corners", True):
         return simplified
     if len(simplified) < 3:
@@ -321,7 +388,8 @@ def _smooth_navmesh_connector(pathfinder, points, config):
             accepted_corners.append(None)
             previous_trim_out = 0.0
             continue
-        if not _validate_rich_path(pathfinder, candidate, None, config):
+        if (not _validate_rich_path(pathfinder, candidate, None, config)
+                or not _polyline_clear_of_obstacles(candidate, constraints)):
             accepted_corners.append(None)
             previous_trim_out = 0.0
             continue
@@ -355,7 +423,8 @@ def _smooth_navmesh_connector(pathfinder, points, config):
             result.extend(corner[0][1:-1])
     result.append(simplified[-1].copy())
     smoothed = np.asarray(result, dtype=np.float64)
-    if not _validate_rich_path(pathfinder, smoothed, None, config):
+    if (not _validate_rich_path(pathfinder, smoothed, None, config)
+            or not _polyline_clear_of_obstacles(smoothed, constraints)):
         return simplified
     return smoothed
 
@@ -830,7 +899,7 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
     diagnostics = {"generation_profile": "rich",
                    "requested_composition": requested_action_plan["composition"],
                    "requested_actions": requested_action_plan["actions"],
-                   "actions": [], "attempts": 0}
+                   "actions": [], "attempts": 0, "rejection_reasons": {}}
     scale_factors = rich_action_scales(motion)
     attempts_per_scale = int(generation.get("action_attempts_per_scale", 20))
     for action_plan in action_plans:
@@ -888,19 +957,23 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                 diagnostics["motion_events"] = motion_events
                 return points.astype(np.float32), island, frames, diagnostics
             except RuntimeError as error:
-                diagnostics["last_error"] = str(error)
+                reason = str(error)
+                diagnostics["last_error"] = reason
+                rejection_reasons = diagnostics["rejection_reasons"]
+                rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
                 continue
     raise RuntimeError(
         f"丰富运动路线在原计划及 {len(action_plans) - 1} 个备选计划中仍不可行："
         f"{diagnostics.get('last_error', 'unknown')}；原动作={requested_action_plan['actions']}")
 
 
-def build_motion(pathfinder, points, config):
+def build_motion(pathfinder, points, config, obstacle_constraints=None):
     """为旧式 NavMesh 折线路线按配置平滑拐角，再生成逐帧运动。"""
     motion = config.get("motion", {})
     if (motion.get("generation_profile", "rich") == "legacy"
             and motion.get("smooth_navmesh_corners", True)):
-        points = _smooth_navmesh_connector(pathfinder, points, config)
+        points = _smooth_navmesh_connector(
+            pathfinder, points, config, obstacle_constraints)
     if motion.get("generation_profile", "rich") == "legacy":
         return _legacy_build_motion(pathfinder, points, config)
     return time_parameterize_path(points, config)

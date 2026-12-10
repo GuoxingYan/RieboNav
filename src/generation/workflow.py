@@ -2,6 +2,7 @@
 """按配置协调单路线 NavMesh、导航、渲染和产物写出。"""
 import copy
 import json
+import math
 import time
 from pathlib import Path
 
@@ -17,7 +18,8 @@ from src.navigation.planner import (camera_trajectory_island_stats, choose_route
                                     build_motion, build_rich_motion,
                                     max_camera_trajectory_distance,
                                     route_within_camera_buffer, yaw_quaternion,
-                                    frames_within_navmesh)
+                                    frames_within_navmesh,
+                                    prepend_scheduled_in_place_rotation)
 from src.visualization import (topdown_plots, save_gaussian_navmesh_overlay,
                             save_camera_density_comparison,
                             project_navmesh_world_to_topdown_pixels,
@@ -28,6 +30,7 @@ from src.obstacles.scenarios import (SCENARIO_TAGS, choose_scenario,
                                       scenario_obstacles)
 from src.navigation.avoidance import plan_around_obstacles
 from src.obstacles.orchestration import build_edge_follow_scenario
+from src.obstacles.placement import vary_scenario_placement_candidate
 from src.recording.manifest import build_route_manifest, write_json_atomic
 from src.navigation.motion_primitives import classify_trajectory_tags
 from src.generation.types import GenerationResult, RouteRequest
@@ -44,12 +47,190 @@ def _copy_route_config(config):
     return route_config
 
 
+def _minimum_distance_to_trajectory(points, center):
+    """按二维线段投影计算障碍中心到完整逐帧轨迹的最小距离。"""
+    route = np.asarray(points, dtype=np.float64)[:, [0, 2]]
+    obstacle = np.asarray(center, dtype=np.float64)[[0, 2]]
+    if len(route) == 1:
+        return float(np.linalg.norm(route[0] - obstacle))
+    minimum = math.inf
+    for first, second in zip(route[:-1], route[1:]):
+        delta = second - first
+        fraction = float(np.clip(np.dot(obstacle - first, delta)
+                                 / max(float(np.dot(delta, delta)), 1e-12),
+                                 0.0, 1.0))
+        closest = first + fraction * delta
+        minimum = min(minimum, float(np.linalg.norm(closest - obstacle)))
+    return minimum
+
+
+def _validate_narrow_passage_motion(frames, obstacles, config):
+    """检查窄路轨迹是否按规划分类穿过门洞或从门洞外绕行。"""
+    if len(obstacles) != 2:
+        return
+    classification = obstacles[0].get("passage_classification")
+    if classification not in ("passable", "bypass"):
+        return
+    centers = np.asarray([item["center"] for item in obstacles], dtype=np.float64)
+    center_xz = centers[:, [0, 2]]
+    lateral = center_xz[1] - center_xz[0]
+    lateral_length = float(np.linalg.norm(lateral))
+    if lateral_length <= 1e-6:
+        raise RuntimeError("窄路两个障碍物中心重合，无法验证门洞轨迹")
+    lateral /= lateral_length
+    forward = np.asarray([-lateral[1], lateral[0]], dtype=np.float64)
+    gate_center = center_xz.mean(axis=0)
+    free_width = lateral_length - sum(float(item["radius_m"]) for item in obstacles)
+    safe_half_width = (free_width - float(config["navmesh"]["agent_width_m"])
+                       - 2.0 * float(config["navigation_scenarios"].get(
+                           "safety_margin_m", 0.25))) / 2.0
+    positions = np.asarray([frame[0] for frame in frames], dtype=np.float64)[:, [0, 2]]
+    gate_depth = max(0.75, max(float(item["radius_m"]) for item in obstacles) * 2.0)
+    through_gate = False
+    if safe_half_width > 0:
+        for position in positions:
+            relative = position - gate_center
+            if (abs(float(np.dot(relative, forward))) <= gate_depth
+                    and abs(float(np.dot(relative, lateral))) <= safe_half_width):
+                through_gate = True
+                break
+    if classification == "passable" and not through_gate:
+        raise RuntimeError("窄路通行分类的最终轨迹没有穿过双障碍门洞")
+    if classification == "bypass" and through_gate:
+        raise RuntimeError("窄路绕行分类的最终轨迹进入双障碍门洞")
+    for item in obstacles:
+        item["passage_motion_validated"] = True
+        item["passage_motion_crossed_gate"] = through_gate
+
+
+def _plan_static_scenario_candidate(pathfinder, scenario, points, config,
+                                    route_config, seed, generation_profile):
+    """为一个障碍物布局完成绕行、逐帧和长度预验收。"""
+    candidate_config = vary_scenario_placement_candidate(
+        _copy_route_config(route_config), scenario, seed)
+    scenario_config = candidate_config["navigation_scenarios"]
+    scenario_obstacles_data = scenario_obstacles(
+        scenario, points, candidate_config, seed)
+    original_points = np.asarray(points, dtype=np.float32)
+    triggered_obstacles = [item for item in scenario_obstacles_data
+                           if item.get("triggered")]
+    clearance_attempts = 0
+    while True:
+        try:
+            candidate_points, scenario_obstacles_data = plan_around_obstacles(
+                pathfinder, original_points, scenario_obstacles_data, candidate_config)
+        except RuntimeError as error:
+            error.diagnostics = {
+                **getattr(error, "diagnostics", {}),
+                "scenario": scenario,
+                "obstacles": [{key: item.get(key) for key in (
+                    "center", "radius_m", "passage_classification",
+                    "actual_passage_clear_width_m", "triggered")}
+                    for item in scenario_obstacles_data],
+            }
+            raise
+        motion_obstacle_constraints = [
+            list(item["center"]) + [float(item["radius_m"])
+                + float(config["navmesh"]["agent_width_m"]) / 2.0
+                + float(scenario_config.get("safety_margin_m", 0.25))]
+            for item in triggered_obstacles]
+        try:
+            candidate_frames = build_motion(
+                pathfinder, candidate_points, config, motion_obstacle_constraints)
+        except RuntimeError as error:
+            error.diagnostics = {
+                "stage": "motion_generation",
+                "smoothing_margin_m": float(scenario_config.get(
+                    "trajectory_smoothing_margin_m", 0.0)),
+                "obstacles": [{"center": item.get("center"),
+                               "radius_m": item.get("radius_m")}
+                              for item in triggered_obstacles],
+            }
+            raise
+        if scenario == "narrow_passage_detour":
+            try:
+                _validate_narrow_passage_motion(
+                    candidate_frames, scenario_obstacles_data, config)
+            except RuntimeError as error:
+                error.diagnostics = {
+                    "stage": "narrow_passage_motion_validation",
+                    "passage_classification": scenario_obstacles_data[0].get(
+                        "passage_classification"),
+                    "obstacles": [{"center": item.get("center"),
+                                   "passage_clear_width_m": item.get(
+                                       "actual_passage_clear_width_m")}
+                                  for item in scenario_obstacles_data],
+                }
+                raise
+        actual_positions = np.asarray([frame[0] for frame in candidate_frames],
+                                      dtype=np.float64)
+        insufficient = []
+        for item in triggered_obstacles:
+            minimum_distance = _minimum_distance_to_trajectory(
+                actual_positions, item["center"])
+            physical_clearance = (float(item["radius_m"])
+                + float(config["navmesh"]["agent_width_m"]) / 2.0
+                + float(scenario_config.get("safety_margin_m", 0.25)))
+            item["actual_min_center_distance_m"] = minimum_distance
+            item["required_physical_clearance_m"] = physical_clearance
+            if minimum_distance < physical_clearance - 1e-3:
+                insufficient.append(item)
+        if not insufficient:
+            break
+        clearance_attempts += 1
+        maximum_attempts = int(scenario_config.get("max_clearance_replans", 5))
+        current_margin = float(scenario_config.get(
+            "trajectory_smoothing_margin_m", 0.0))
+        if clearance_attempts >= maximum_attempts:
+            closest = min(insufficient, key=lambda item:
+                          item["actual_min_center_distance_m"]
+                          - item["required_physical_clearance_m"])
+            error = RuntimeError(
+                "rich 轨迹净距闭环重规划达到上限: "
+                f"actual={closest['actual_min_center_distance_m']:.3f}m, "
+                f"required={closest['required_physical_clearance_m']:.3f}m")
+            error.diagnostics = {
+                "stage": "trajectory_clearance",
+                "clearance_replans": clearance_attempts,
+                "smoothing_margin_m": current_margin,
+                "obstacles": [{key: item.get(key) for key in (
+                    "center", "radius_m", "actual_min_center_distance_m",
+                    "required_physical_clearance_m")}
+                    for item in insufficient],
+            }
+            raise error
+        scenario_config["trajectory_smoothing_margin_m"] = current_margin + 0.15
+    for item in triggered_obstacles:
+        item["clearance_replan_attempts"] = clearance_attempts
+    scenario_path = None
+    if any(item.get("triggered") for item in scenario_obstacles_data):
+        scenario_path = hs.ShortestPath()
+        scenario_path.requested_start = candidate_points[0]
+        scenario_path.requested_end = candidate_points[-1]
+        if not pathfinder.find_path(scenario_path):
+            raise RuntimeError("新增障碍绕行路线的端点之间无法得到 NavMesh 测地距离")
+        scenario_camera_prior = load_camera_trajectory(config)
+        if not route_within_camera_buffer(
+                candidate_points, scenario_camera_prior,
+                config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
+            raise RuntimeError("障碍物绕行路径离开 cameras.json 采集轨迹缓冲区")
+    if generation_profile == "rich":
+        scenario_length = float(np.linalg.norm(
+            np.diff(np.asarray(candidate_points, dtype=np.float64), axis=0),
+            axis=1).sum())
+        minimum = float(config["motion"].get("min_generated_route_length_m", 50.0))
+        maximum = float(config["motion"].get("max_generated_route_length_m", 100.0))
+        if not minimum <= scenario_length <= maximum:
+            raise RuntimeError("障碍场景调整后的 rich 路线长度超出配置范围")
+    return candidate_points, scenario_obstacles_data, candidate_frames, scenario_path
 
 
 
 
-def _run_route_impl(args, config, render_sim=None):
-    """执行单条路线的规划、RGB/Depth 渲染、MCAP 写入和验证。"""
+
+
+def _run_route_impl(args, config, render_sim=None, render_enabled=True):
+    """执行单条路线的规划、可选渲染、产物写出和验证。"""
     scene = prepare_scene(args.scene_dir, config)
     scene_dir, stage_config = scene.directory, scene.stage
     output_dir = args.output
@@ -86,13 +267,56 @@ def _run_route_impl(args, config, render_sim=None):
         batch_size = int(config["generation"].get("batch_size", 1))
         points, island, frames, motion_diagnostics = build_rich_motion(
             pathfinder, config, batch_index, batch_size)
-        points, goal_connector = append_capture_goal(
-            pathfinder, points, config, config["navigation"]["seed"])
-        if len(goal_connector):
-            frames = build_motion(pathfinder, points, config)
-            motion_diagnostics = dict(motion_diagnostics or {})
-            motion_diagnostics["capture_goal_connector_length_m"] = float(
-                np.linalg.norm(np.diff(goal_connector, axis=0), axis=1).sum())
+        # 终点连接可能在几何上可达，但按 try_step 时间参数化后跨出 NavMesh。
+        # 轮换采集轨迹候选，先完成最终逐帧检查，再进入渲染和场景处理。
+        base_points = np.asarray(points, dtype=np.float32)
+        endpoint_attempts = int(config["motion"].get("actions", {}).get(
+            "capture_goal_attempts", 8))
+        endpoint_error = None
+        endpoint_attempt_records = []
+        for endpoint_offset in range(max(1, endpoint_attempts)):
+            try:
+                candidate_points, goal_connector = append_capture_goal(
+                    pathfinder, base_points, config,
+                    config["navigation"]["seed"], endpoint_offset)
+                candidate_frames = (build_motion(pathfinder, candidate_points, config)
+                                   if len(goal_connector) else frames)
+                if not frames_within_navmesh(pathfinder, candidate_frames):
+                    raise RuntimeError("采集终点连接后的逐帧轨迹离开 NavMesh")
+                points, frames = candidate_points, candidate_frames
+                motion_diagnostics = dict(motion_diagnostics or {})
+                motion_diagnostics["capture_goal_connector_attempts"] = endpoint_offset + 1
+                motion_diagnostics["capture_goal_connector_length_m"] = float(
+                    np.linalg.norm(np.diff(goal_connector, axis=0), axis=1).sum()) \
+                    if len(goal_connector) else 0.0
+                endpoint_error = None
+                break
+            except RuntimeError as error:
+                endpoint_error = error
+                endpoint_attempt_records.append({
+                    "candidate_offset": endpoint_offset,
+                    "error": str(error),
+                })
+        if endpoint_error is not None:
+            if frames_within_navmesh(pathfinder, frames):
+                # rich 主轨迹已满足导航与采集轨迹缓冲约束；终点吸附只是增强项。
+                points = base_points
+                motion_diagnostics = dict(motion_diagnostics or {})
+                motion_diagnostics["capture_goal_connector_attempts"] = max(
+                    1, endpoint_attempts)
+                motion_diagnostics["capture_goal_connector_fallback"] = True
+                motion_diagnostics["capture_goal_connector_failures"] = (
+                    endpoint_attempt_records)
+            else:
+                failure = RuntimeError(
+                    "采集轨迹终点连接失败，且原始 rich 轨迹未通过逐帧 NavMesh 检查")
+                failure.diagnostics = {
+                    "stage": "capture_goal_connector",
+                    "attempt_limit": max(1, endpoint_attempts),
+                    "attempts": endpoint_attempt_records,
+                    "base_route_valid": False,
+                }
+                raise failure from endpoint_error
         requested = hs.ShortestPath()
         requested.requested_start = points[0]
         requested.requested_end = points[-1]
@@ -126,79 +350,60 @@ def _run_route_impl(args, config, render_sim=None):
             points = build_edge_follow_scenario(pathfinder, points, route_config)
             scenario_obstacles_data = []
         else:
-            scenario_obstacles_data = scenario_obstacles(
-                scenario, points, route_config, scene_seed)
-            original_points = np.asarray(points, dtype=np.float32)
-            triggered_scenario_obstacles = [item for item in scenario_obstacles_data
-                                            if item.get("triggered")]
-            clearance_attempts = 0
-            while True:
-                points, scenario_obstacles_data = plan_around_obstacles(
-                    pathfinder, original_points, scenario_obstacles_data, route_config)
-                frames = build_motion(pathfinder, points, config)
-                insufficient = []
-                actual_positions = np.asarray([frame[0] for frame in frames],
-                                              dtype=np.float64)
-                for item in triggered_scenario_obstacles:
-                    obstacle_xz = np.asarray(item["center"], dtype=np.float64)[[0, 2]]
-                    minimum_distance = float(np.linalg.norm(
-                        actual_positions[:, [0, 2]] - obstacle_xz, axis=1).min())
-                    physical_clearance = (float(item["radius_m"])
-                        + float(config["navmesh"]["agent_width_m"]) / 2.0
-                        + float(scenario_config.get("safety_margin_m", 0.25)))
-                    item["actual_min_center_distance_m"] = minimum_distance
-                    item["required_physical_clearance_m"] = physical_clearance
-                    if minimum_distance < physical_clearance - 0.02:
-                        insufficient.append(item)
-                if not insufficient:
+            placement_attempts = int(scenario_config.get("placement_attempts", 6))
+            placement_error = None
+            placement_diagnostics = []
+            for placement_index in range(max(1, placement_attempts)):
+                candidate_seed = scene_seed + placement_index * 104729
+                try:
+                    (points, scenario_obstacles_data, frames,
+                     scenario_path) = _plan_static_scenario_candidate(
+                        pathfinder, scenario, points, config, route_config,
+                        candidate_seed,
+                        generation_profile)
+                    if scenario_path is not None:
+                        path = scenario_path
+                    placement_error = None
                     break
-                clearance_attempts += 1
-                maximum_attempts = int(scenario_config.get(
-                    "max_clearance_replans", 5))
-                if clearance_attempts >= maximum_attempts:
-                    closest = min(insufficient, key=lambda item:
-                                  item["actual_min_center_distance_m"]
-                                  - item["required_physical_clearance_m"])
-                    raise RuntimeError(
-                        "rich 轨迹净距闭环重规划达到上限: "
-                        f"actual={closest['actual_min_center_distance_m']:.3f}m, "
-                        f"required={closest['required_physical_clearance_m']:.3f}m")
-                current_margin = float(scenario_config.get(
-                    "trajectory_smoothing_margin_m", 0.0))
-                scenario_config["trajectory_smoothing_margin_m"] = current_margin + 0.5
-            for item in triggered_scenario_obstacles:
-                item["clearance_replan_attempts"] = clearance_attempts
-            if scenario_obstacles_data and any(item.get("triggered")
-                                                for item in scenario_obstacles_data):
-                scenario_path = hs.ShortestPath()
-                scenario_path.requested_start = points[0]
-                scenario_path.requested_end = points[-1]
-                if not pathfinder.find_path(scenario_path):
-                    raise RuntimeError("新增障碍绕行路线的端点之间无法得到 NavMesh 测地距离")
-                path = scenario_path
+                except RuntimeError as error:
+                    placement_error = error
+                    cause = error.__cause__ or error.__context__
+                    placement_diagnostics.append({
+                        "candidate_index": placement_index,
+                        "seed": candidate_seed,
+                        "error": str(error),
+                        "cause": ({"type": type(cause).__name__,
+                                  "message": str(cause)} if cause else None),
+                        "details": getattr(cause or error, "diagnostics", {}),
+                    })
+            if placement_error is not None:
+                failure = RuntimeError(
+                    "障碍物位置候选达到上限，仍未找到可行场景布局")
+                failure.diagnostics = {
+                    "stage": "placement_candidates",
+                    "attempt_limit": max(1, placement_attempts),
+                    "attempts": placement_diagnostics,
+                }
+                raise failure from placement_error
         if scenario == "edge_follow" or not scenario_config.get("enabled", False):
             frames = build_motion(pathfinder, points, config)
-        if any(item.get("triggered") for item in scenario_obstacles_data):
-            scenario_camera_prior = load_camera_trajectory(config)
-            if not route_within_camera_buffer(
-                    points, scenario_camera_prior,
-                    config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
-                raise RuntimeError("障碍物绕行路径离开 cameras.json 采集轨迹缓冲区")
         if generation_profile == "rich":
-            scenario_length = float(np.linalg.norm(
-                np.diff(np.asarray(points, dtype=np.float64), axis=0), axis=1).sum())
-            minimum = float(config["motion"].get("min_generated_route_length_m", 50.0))
-            maximum = float(config["motion"].get("max_generated_route_length_m", 100.0))
-            if not minimum <= scenario_length <= maximum:
-                raise RuntimeError("障碍场景调整后的 rich 路线长度超出配置范围")
             motion_diagnostics = dict(motion_diagnostics or {})
             motion_diagnostics["navigation_scenario_adjusted"] = True
-            motion_diagnostics["scenario_route_length_m"] = scenario_length
+            motion_diagnostics["scenario_route_length_m"] = float(np.linalg.norm(
+                np.diff(np.asarray(points, dtype=np.float64), axis=0), axis=1).sum())
         if scenario is not None:
             motion_diagnostics = dict(motion_diagnostics or {})
             motion_diagnostics["motion_events"] = []
     if not frames_within_navmesh(pathfinder, frames):
         raise RuntimeError("最终逐帧轨迹或帧间路径离开 NavMesh，拒绝写出")
+    frames = prepend_scheduled_in_place_rotation(frames, config)
+    if config.get("generation", {}).get("in_place_rotation_angles_deg"):
+        motion_diagnostics = dict(motion_diagnostics or {})
+        schedule = config["generation"]["in_place_rotation_angles_deg"]
+        batch_index = int(config["generation"].get("batch_index", 0))
+        motion_diagnostics["in_place_rotation_angle_deg"] = float(
+            schedule[batch_index % len(schedule)])
     # NavMesh 内部以脚底地面为路径锚点，导出的轨迹位姿使用机器人本体中心高度。
     trajectory_height = float(config["navigation"].get("camera_anchor_height_m", 0.0))
     if trajectory_height:
@@ -371,12 +576,13 @@ def _run_route_impl(args, config, render_sim=None):
                              else "configured_or_navmesh_sample"),
     }
     report["camera_trajectory_density_filter"] = density_report
-    if (config["output"].get("trajectory_topdown", True)
-            or config["output"].get("mesh_navmesh_overlay", True)):
+    if (render_enabled and (config["output"].get("trajectory_topdown", True)
+            or config["output"].get("mesh_navmesh_overlay", True))):
         topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island,
                       obstacle, scenario_obstacles_data)
 
-    if config["output"].get("gaussian_navmesh_overlay", False) and not args.bake_only:
+    if (render_enabled and config["output"].get("gaussian_navmesh_overlay", False)
+            and not args.bake_only):
         import matplotlib
         matplotlib.use("Agg")
         world_bounds = np.asarray(pathfinder.get_bounds(), dtype=np.float64)
@@ -402,6 +608,15 @@ def _run_route_impl(args, config, render_sim=None):
             topdown_rgb, projected, (-0.5, width - 0.5, -0.5, height - 0.5),
             output_dir / "gaussian_navmesh_topdown.png", config)
 
+    preparation_file = scene_dir / "preparation.json"
+    report = build_final_report(report, config, preparation_file,
+                                hs.__version__, hs.cuda_enabled)
+    if not render_enabled:
+        report["generation_phase"] = "preflight"
+        (output_dir / "preflight.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+        return report
     render_and_record(RenderContext(
         args=args, config=config, scene_dir=scene_dir, navmesh_path=navmesh_path,
         output_dir=output_dir, frames=frames, obstacle=obstacle,
@@ -409,10 +624,6 @@ def _run_route_impl(args, config, render_sim=None):
         trajectory_height=trajectory_height, trajectory_tags=trajectory_tags,
         path=path, motion_diagnostics=motion_diagnostics, report=report,
         render_sim=render_sim))
-
-    preparation_file = scene_dir / "preparation.json"
-    report = build_final_report(report, config, preparation_file,
-                                hs.__version__, hs.cuda_enabled)
     if config["output"].get("validation_json", True):
         (output_dir / "validation.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     write_json_atomic(output_dir / "manifest.json",
@@ -421,12 +632,15 @@ def _run_route_impl(args, config, render_sim=None):
     return report
 
 
-def run_route(request: RouteRequest, config, simulator=None) -> GenerationResult:
+def run_route(request: RouteRequest, config, simulator=None,
+              render_enabled=True) -> GenerationResult:
     """用不可变请求执行单路线，并返回写出路径及诊断报告。"""
-    report = _run_route_impl(request, config, render_sim=simulator)
+    report = _run_route_impl(request, config, render_sim=simulator,
+                             render_enabled=render_enabled)
     return GenerationResult(output_dir=request.output, report=report)
 
 
-def run_one(args, config, render_sim=None):
+def run_one(args, config, render_sim=None, render_enabled=True):
     """适配旧命令对象与原有无返回值的单路线入口。"""
-    run_route(RouteRequest.from_namespace(args), config, simulator=render_sim)
+    return run_route(RouteRequest.from_namespace(args), config,
+                     simulator=render_sim, render_enabled=render_enabled)

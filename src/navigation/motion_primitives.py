@@ -395,12 +395,13 @@ def classify_trajectory_tags(frames, motion_events=None, elevation_threshold_m=0
             continue
         start = max(0, min(len(yaws) - 1, int(event.get("start_frame", 0))))
         end = max(start + 1, min(len(yaws) - 1, int(event.get("end_frame", len(yaws) - 1))))
-        net_angle = abs(float(yaws[end] - yaws[start]))
-        if net_angle < math.radians(15):
+        # S 型首尾朝向接近，但中途完成了两次相反转向；应按事件内累计转向量标注。
+        turn_angle = float(np.abs(np.diff(yaws[start:end + 1])).sum())
+        if turn_angle < math.radians(15):
             continue
-        if net_angle < math.radians(45):
+        if turn_angle < math.radians(45):
             tags.add("curved_trajectory_minor")
-        elif net_angle < math.radians(90):
+        elif turn_angle < math.radians(90):
             tags.add("curved_trajectory_moderate")
         else:
             tags.add("curved_trajectory_major")

@@ -85,7 +85,7 @@
 
 ### 2.3 Tag 汇总
 
-目前汇总 14 个 Tag：
+目前汇总 13 个公开 Tag：
 
 |序号|标注类别|英文 Tag|
 |---|---|---|
@@ -100,9 +100,8 @@
 |9|高度变化|`elevation_change`|
 |10|目标附近障碍物绕行|`obstacle_goal_bypass`|
 |11|双障碍窄路通行|`narrow_passage_detour`|
-|12|沿可通行区域边缘行进|`edge_follow`|
-|13|双障碍窄路绕行|`narrow_passage_bypass`|
-|14|路线附近障碍物绕行|`near_obstacle_avoid`|
+|12|双障碍窄路绕行|`narrow_passage_bypass`|
+|13|路线附近障碍物绕行|`near_obstacle_avoid`|
 
 窄路分类和最终标签的对应关系见[静态障碍导航场景](navigation-scenarios.md)。
 

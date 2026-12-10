@@ -136,6 +136,17 @@ def load_config(path):
            "motion.smooth_navmesh_corners", "必须是布尔值")
     _check(motion.get("model", "differential_drive") in ("differential_drive", "ackermann"),
            "motion.model", "不受支持")
+    generation = _mapping(config.get("generation", {}), "generation")
+    rotation_schedule = generation.get("in_place_rotation_angles_deg", [])
+    _check(isinstance(rotation_schedule, (list, tuple)),
+           "generation.in_place_rotation_angles_deg", "必须是角度列表")
+    for angle in rotation_schedule:
+        _check(isinstance(angle, Real) and not isinstance(angle, bool)
+               and 15 <= float(angle) <= 180,
+               "generation.in_place_rotation_angles_deg",
+               "每个角度必须位于 15 至 180 度")
+    _check(not rotation_schedule or motion.get("model", "differential_drive")
+           == "differential_drive", "motion.model", "原地旋转排程仅支持差速底盘")
     for key, default in (("minimum_turn_radius_m", 1.0),
                          ("max_lateral_acceleration_mps2", 1.0),
                          ("curve_sample_spacing_m", 0.05)):

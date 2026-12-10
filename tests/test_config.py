@@ -70,6 +70,11 @@ class ConfigTest(unittest.TestCase):
             ("navigation.sample_attempts", lambda c: c["navigation"].pop("sample_attempts")),
             ("navigation_scenarios.weights", lambda c: c["navigation_scenarios"].update(
                 enabled=True, weights={"edge_follow": -1.0})),
+            ("generation.in_place_rotation_angles_deg", lambda c: c["generation"].update(
+                in_place_rotation_angles_deg=[10.0])),
+            ("motion.model", lambda c: (
+                c["motion"].update(model="ackermann"),
+                c["generation"].update(in_place_rotation_angles_deg=[120.0]))),
         ]
         for field, mutate in cases:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:

@@ -69,7 +69,11 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
             if distance < best[0]:
                 best = (distance, station)
         projections.extend(nearby or [best[1]])
-    local_extent = safe_radius + float(settings.get("detour_approach_m", 0.75))
+    # 局部替换段必须延伸到障碍物完整膨胀净距之外，否则 A* 起终点
+    # 会被强制还原为原路线上的不安全点，最终整条路线检查必然拒绝。
+    local_extent = max(float(item["radius_m"]) for item in obstacles) + safe_radius \
+        + smoothing_margin + float(settings.get("detour_approach_m", 0.75)) \
+        + resolution * math.sqrt(2.0)
     start_distance = max(0.0, min(projections) - local_extent)
     end_distance = min(float(cumulative[-1]), max(projections) + local_extent)
     if end_distance - start_distance < resolution * 2:
@@ -87,14 +91,38 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
                              *[route[index] for index in range(1, len(route) - 1)
                                if start_distance < cumulative[index] < end_distance],
                              interpolate(end_distance)])
-    obstacle_route = route_planner(
-        pathfinder, local_route[0], local_route[-1],
-        [list(item["center"]) + [float(item["radius_m"]) + smoothing_margin]
-         for item in obstacles], safe_radius, resolution,
-        int(settings.get("max_search_cells", 250000)), local_route,
-        float(settings.get("corridor_width_m", 4.0)))
+    obstacle_values = [
+        list(item["center"]) + [float(item["radius_m"]) + smoothing_margin]
+        for item in obstacles]
+    base_corridor = float(settings.get("corridor_width_m", 4.0))
+    corridor_widths = []
+    for candidate in (base_corridor, base_corridor + 2.0, base_corridor * 2.0):
+        if candidate > 0 and all(abs(candidate - value) > 1e-6
+                                 for value in corridor_widths):
+            corridor_widths.append(candidate)
+    obstacle_route = None
+    search_attempts = []
+    for corridor_width in corridor_widths:
+        obstacle_route = route_planner(
+            pathfinder, local_route[0], local_route[-1], obstacle_values,
+            safe_radius, resolution, int(settings.get("max_search_cells", 250000)),
+            local_route, corridor_width)
+        search_attempts.append({"corridor_width_m": corridor_width,
+                                "route_found": obstacle_route is not None})
+        if obstacle_route is not None:
+            break
     if obstacle_route is None:
-        raise RuntimeError("临时障碍物附近没有找到满足净距的 NavMesh 绕行路线")
+        error = RuntimeError("临时障碍物附近没有找到满足净距的 NavMesh 绕行路线")
+        error.diagnostics = {
+            "stage": "astar", "corridor_attempts": search_attempts,
+            "obstacles": [{"center": item["center"],
+                           "radius_m": item["radius_m"]} for item in obstacles],
+            "physical_clearance_m": safe_radius,
+            "smoothing_margin_m": smoothing_margin,
+            "local_route_length_m": float(np.linalg.norm(
+                np.diff(local_route[:, [0, 2]], axis=0), axis=1).sum()),
+        }
+        raise error
     prefix = np.asarray([point for point, distance in zip(route, cumulative)
                          if distance < start_distance], dtype=np.float32).reshape(-1, 3)
     suffix = np.asarray([point for point, distance in zip(route, cumulative)
@@ -105,12 +133,28 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
         for item in obstacles], dtype=np.float64)
     route = np.vstack([prefix, obstacle_route, suffix]).astype(np.float32)
     if not _route_obstacles_are_clear(route, obstacle_constraints):
-        raise RuntimeError("拼接后的完整绕行路线未满足障碍物净距")
+        distances = []
+        for item in obstacles:
+            center = np.asarray(item["center"], dtype=np.float64)[[0, 2]]
+            minimum = float(np.linalg.norm(route[:, [0, 2]] - center, axis=1).min())
+            required = (float(item["radius_m"]) + safe_radius
+                        + smoothing_margin)
+            distances.append({"center": item["center"],
+                              "actual_min_center_distance_m": minimum,
+                              "required_center_distance_m": required})
+        error = RuntimeError("拼接后的完整绕行路线未满足障碍物净距")
+        error.diagnostics = {
+            "stage": "route_join_clearance",
+            "corridor_attempts": search_attempts,
+            "obstacle_clearances": distances,
+        }
+        raise error
     for item in obstacles:
         item["trajectory_smoothing_margin_m"] = smoothing_margin
         item["planning_clearance_radius_m"] = (
             float(item["radius_m"]) + safe_radius + smoothing_margin)
-        item["detour_search_attempts"] = 1
+        item["detour_search_attempts"] = len(search_attempts)
+        item["detour_corridor_attempts"] = search_attempts
     return route, requested_obstacles
 
 

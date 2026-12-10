@@ -24,7 +24,8 @@ cd /data/projects/RieboNav/habitat-gs
 conda activate cloudrobo-habitat-gs
 python web_tools/navmesh_editor/server.py \
   --port 8080 \
-  --gs-dir /你的场景目录
+  --gs-dir /data/projects/RieboNav/data/ \
+  --scene Wanda_Plaza_yup
 ```
 
 服务端 Python 需要 Flask 和 NumPy；执行 NavMesh 烘焙的 worker 还需要 Habitat-Sim。若 Habitat-Sim 位于其他 Python 环境，可通过 `--habitat-python` 指定解释器。

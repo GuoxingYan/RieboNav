@@ -1,6 +1,7 @@
 # 中文说明：根据路线和场景规则采样静态障碍物位置及其渲染描述。
 """根据路线和场景规则采样障碍物位置及其渲染描述。"""
 
+import copy
 import math
 from pathlib import Path
 
@@ -45,6 +46,19 @@ def distance_to_polyline(point, points):
     return best
 
 
+def _obj_material_libraries_exist(path):
+    """确认 OBJ 声明的每个 MTL 文件都存在，避免不可渲染资产进入随机池。"""
+    asset_path = Path(path)
+    with asset_path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            fields = line.strip().split()
+            if fields and fields[0] == "mtllib":
+                if any(not (asset_path.parent / name).is_file()
+                       for name in fields[1:]):
+                    return False
+    return True
+
+
 def _asset_path(settings, rng):
     """从固定路径或资产目录中确定一个可用障碍物资产。"""
     asset_directory = settings.get("asset_directory")
@@ -55,6 +69,8 @@ def _asset_path(settings, rng):
     extension = ".obj" if asset_format == "obj" else ".glb"
     candidates = sorted(Path(asset_directory).glob(f"*{extension}"))
     if extension == ".obj":
+        candidates = [path for path in candidates
+                      if _obj_material_libraries_exist(path)]
         units = float(settings.get("asset_units_to_meters", 1.0))
         candidates = [
             path for path in candidates
@@ -193,4 +209,24 @@ def scenario_obstacles(scenario, points, config, seed):
     return descriptors
 
 
-__all__ = ["distance_to_polyline", "point_at_route_fraction", "scenario_obstacles"]
+def vary_scenario_placement_candidate(config, scenario, seed):
+    """为一次布局重试生成可复现且覆盖不同路线区段的放置参数。"""
+    candidate = copy.deepcopy(config)
+    settings = candidate.setdefault("navigation_scenarios", {})
+    rng = np.random.default_rng(int(seed))
+    if scenario == "obstacle_goal_bypass":
+        settings["goal_obstacle_fraction"] = float(rng.uniform(0.68, 0.92))
+    elif scenario == "near_obstacle_avoid":
+        settings["near_obstacle_fraction"] = float(rng.uniform(0.25, 0.75))
+        base_offset = abs(float(settings.get("near_obstacle_lateral_offset_m", 0.8)))
+        settings["near_obstacle_lateral_offset_m"] = base_offset * (
+            -1.0 if rng.integers(0, 2) else 1.0)
+    else:
+        settings["placement_fraction"] = float(rng.uniform(0.25, 0.75))
+    settings["placement_jitter_m"] = max(
+        float(settings.get("placement_jitter_m", 0.1)), 0.25)
+    return candidate
+
+
+__all__ = ["distance_to_polyline", "point_at_route_fraction", "scenario_obstacles",
+           "vary_scenario_placement_candidate"]

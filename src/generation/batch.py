@@ -1,3 +1,4 @@
+# 中文说明：管理多路线批次、预检与渲染阶段，以及结构化失败汇总。
 """管理多路线批次、续跑判定和失败汇总。"""
 
 import copy
@@ -20,6 +21,20 @@ from src.simulation.navmesh import (bake_scene_navmesh, navmesh_cache_matches,
 from src.simulation.session import SimulatorSession
 
 
+def _failure_diagnostics(error):
+    """合并异常携带的结构化诊断和因果异常链，便于定位失败阶段。"""
+    diagnostics = getattr(error, "diagnostics", None)
+    causes = []
+    current = error.__cause__ or error.__context__
+    while current is not None:
+        causes.append({"type": type(current).__name__, "message": str(current)})
+        current = current.__cause__ or current.__context__
+    result = {"causes": causes}
+    if diagnostics is not None:
+        result["details"] = diagnostics
+    return result
+
+
 def run_batch(args, config):
     """按种子执行批次，复用可完成路线并汇总失败结果。"""
     if not isinstance(args, BatchOptions):
@@ -30,6 +45,8 @@ def run_batch(args, config):
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise ValueError('generation.trajectory_count 必须为正整数')
     failures = []
+    preflight_enabled = bool(config.get("generation", {}).get(
+        "preflight_before_render", True))
     scene_dir = args.scene_dir or resolve_path(config['scene']['directory'])
     navmesh_path = scene_dir / 'wanda.navmesh'
     navmesh_meta = scene_dir / 'wanda.navmesh.settings.json'
@@ -85,15 +102,23 @@ def run_batch(args, config):
                 factory=lambda: hs.Simulator(hs.Configuration(sim_config, [agent]))) as sim:
             for index, run_args, current in pending:
                 print(f'[{index + 1}/{count}] start {run_args.output}', flush=True)
+                phase = "preflight" if preflight_enabled else "render"
                 try:
-                    run_one(run_args, current, render_sim=sim)
+                    if preflight_enabled:
+                        run_one(run_args, current, render_sim=sim,
+                                render_enabled=False)
+                    phase = "render"
+                    run_one(run_args, current, render_sim=sim,
+                            render_enabled=True)
                     (run_args.output / 'failure.json').unlink(missing_ok=True)
                 except Exception as error:
                     manifest_path = run_args.output / 'manifest.json'
                     if manifest_path.exists():
                         manifest_path.unlink()
                     failure = {'trajectory_index': index, 'output': str(run_args.output),
-                               'error': repr(error), 'traceback': traceback.format_exc()}
+                               'phase': phase, 'error': repr(error),
+                               'diagnostics': _failure_diagnostics(error),
+                               'traceback': traceback.format_exc()}
                     failures.append(failure)
                     (run_args.output / 'failure.json').write_text(
                         json.dumps(failure, ensure_ascii=False, indent=2), encoding='utf-8')

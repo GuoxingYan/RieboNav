@@ -56,7 +56,7 @@ def gate_is_passable(gap_m, agent_width_m, clearance_m):
 def merge_scenario_tag(tags, scenario, succeeded):
     """仅在场景成功执行时添加场景标签，并保持规范顺序且去重。"""
     merged = set(tags)
-    if succeeded and scenario in SCENARIO_TAGS:
+    if succeeded and scenario in TAG_ORDER:
         merged.add(scenario)
     return [tag for tag in TAG_ORDER if tag in merged]
 

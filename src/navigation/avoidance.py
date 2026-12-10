@@ -98,7 +98,33 @@ def astar(pathfinder, start, goal, obstacle_center, blocked_radius, resolution,
             simplified.append(points[-1])
             simplified[0] = np.asarray(start, dtype=np.float32)
             simplified[-1] = np.asarray(goal, dtype=np.float32)
-            return np.asarray(simplified, dtype=np.float32)
+            simplified = np.asarray(simplified, dtype=np.float32)
+
+            def segment_is_safe(first, second):
+                """验证简化后的直线仍满足 NavMesh 和障碍物净距。"""
+                distance = float(np.linalg.norm(second[[0, 2]] - first[[0, 2]]))
+                count = max(1, int(math.ceil(distance / max(resolution * 0.5, 1e-3))))
+                start_island = None
+                get_island = getattr(pathfinder, "get_island", None)
+                if get_island is not None:
+                    start_island = get_island(
+                        np.asarray(start, dtype=np.float32))
+                for sample in np.linspace(first, second, count + 1):
+                    sample32 = sample.astype(np.float32)
+                    same_island = (start_island is None
+                                   or get_island(sample32) == start_island)
+                    if not pathfinder.is_navigable(sample32, 0.15) or not same_island:
+                        return False
+                    if np.any(np.linalg.norm(sample[[0, 2]] - obstacle_xz, axis=1)
+                              <= blocked_radius + obstacle_radii):
+                        return False
+                return True
+
+            if all(segment_is_safe(first, second)
+                   for first, second in zip(simplified, simplified[1:])):
+                return simplified
+            # 保留栅格级路径，避免为了减少航点而生成穿过障碍安全圆的长线段。
+            return points
         expansions += 1
         for dx, dz in neighbors:
             neighbor = (current[0] + dx, current[1] + dz)

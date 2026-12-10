@@ -13,7 +13,11 @@ from src.obstacles.scenarios import (choose_scenario, gate_is_passable,
 from src.obstacles.asset_geometry import glb_vertical_bounds, scaled_asset_transform, obj_vertical_bounds
 from src.navigation.avoidance import plan_around_obstacles
 from src.obstacles.orchestration import build_edge_follow_scenario
-from src.obstacles.placement import scenario_obstacles
+from src.obstacles.placement import (scenario_obstacles,
+                                    vary_scenario_placement_candidate,
+                                    _obj_material_libraries_exist)
+from src.obstacles.orchestration.static_scenarios import build_obstacle_scenario
+from src.navigation.planner import _polyline_clear_of_obstacles
 
 
 class NavigationScenarioTest(unittest.TestCase):
@@ -33,6 +37,10 @@ class NavigationScenarioTest(unittest.TestCase):
         tags = merge_scenario_tag(["near_obstacle_avoid", "straight_forward"],
                                   "near_obstacle_avoid", True)
         self.assertEqual(tags, ["straight_forward", "near_obstacle_avoid"])
+        bypass_tags = merge_scenario_tag(["straight_forward"],
+                                         "narrow_passage_bypass", True)
+        self.assertEqual(bypass_tags,
+                         ["straight_forward", "narrow_passage_bypass"])
 
     def test_narrow_passage_detour_uses_bypass_result_tag(self):
         """规划期窄门绕行结果必须使用 narrow_passage_bypass 标签。"""
@@ -77,6 +85,9 @@ class NavigationScenarioTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "short.obj").write_text("v 0 0 0\nv 1 20 1\n", encoding="utf-8")
+            (root / "broken-material.obj").write_text(
+                "mtllib absent.mtl\nv -50 0 -20\nv 50 100 20\n",
+                encoding="utf-8")
             (root / "valid.obj").write_text("v -50 0 -20\nv 50 100 20\n",
                                             encoding="utf-8")
             config = {"navigation_scenarios": {
@@ -119,6 +130,101 @@ class NavigationScenarioTest(unittest.TestCase):
         self.assertLess(detour[0]["actual_passage_clear_width_m"], 1.25)
         self.assertGreaterEqual(passable[0]["actual_passage_clear_width_m"], 1.25)
         self.assertLess(passable[0]["actual_passage_clear_width_m"], 2.75)
+
+    def test_placement_candidate_varies_route_position_deterministically(self):
+        """障碍布局重试应改变路线里程位置且相同 seed 可复现。"""
+        base = {"navigation_scenarios": {
+            "placement_fraction": 0.55,
+            "goal_obstacle_fraction": 0.85,
+            "near_obstacle_fraction": 0.45,
+            "near_obstacle_lateral_offset_m": 0.8,
+        }}
+        first = vary_scenario_placement_candidate(
+            base, "narrow_passage_detour", 101)
+        repeat = vary_scenario_placement_candidate(
+            base, "narrow_passage_detour", 101)
+        second = vary_scenario_placement_candidate(
+            base, "narrow_passage_detour", 202)
+        self.assertEqual(first, repeat)
+        self.assertNotEqual(first["navigation_scenarios"]["placement_fraction"],
+                            second["navigation_scenarios"]["placement_fraction"])
+        for item in (first, second):
+            self.assertGreaterEqual(
+                item["navigation_scenarios"]["placement_fraction"], 0.25)
+            self.assertLessEqual(
+                item["navigation_scenarios"]["placement_fraction"], 0.75)
+
+    def test_obj_with_missing_material_library_is_not_renderable(self):
+        """资产目录中的 OBJ 引用不存在的 MTL 时应排除，避免渲染阶段断言。"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "broken.obj"
+            path.write_text("mtllib absent.mtl\nv 0 0 0\n", encoding="utf-8")
+            self.assertFalse(_obj_material_libraries_exist(path))
+
+    def test_astar_failure_reports_all_corridor_width_attempts(self):
+        """A* 无路时应记录每次走廊宽度和物理/平滑净距参数。"""
+        route = np.asarray([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]])
+        obstacles = [{"center": [0.0, 0.0, 5.0], "radius_m": 0.35,
+                      "triggered": True}]
+        config = {"navmesh": {"agent_width_m": 0.75},
+                  "navigation_scenarios": {
+                      "safety_margin_m": 0.25,
+                      "trajectory_smoothing_margin_m": 0.0,
+                      "grid_resolution_m": 0.15,
+                      "corridor_width_m": 4.0,
+                      "max_search_cells": 1000,
+                  }}
+
+        def no_route(*_args):
+            """模拟所有走廊宽度下 A* 都无法连接的局部场景。"""
+            return None
+
+        with self.assertRaises(RuntimeError) as raised:
+            build_obstacle_scenario(None, route, obstacles, config, no_route)
+        details = raised.exception.diagnostics
+        self.assertEqual(details["stage"], "astar")
+        self.assertEqual([item["corridor_width_m"]
+                          for item in details["corridor_attempts"]], [4.0, 6.0, 8.0])
+        self.assertTrue(all(not item["route_found"]
+                            for item in details["corridor_attempts"]))
+        self.assertAlmostEqual(details["physical_clearance_m"], 0.625)
+        self.assertEqual(details["smoothing_margin_m"], 0.0)
+
+    def test_astar_uses_physical_clearance_without_inventing_smoothing_margin(self):
+        """零曲线预留时 A* 仍须保留机器人半宽和障碍安全余量。"""
+        route = np.asarray([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]])
+        obstacle = {"center": [0.0, 0.0, 5.0], "radius_m": 0.35,
+                    "triggered": True}
+        config = {"navmesh": {"agent_width_m": 0.75},
+                  "navigation_scenarios": {
+                      "safety_margin_m": 0.25,
+                      "trajectory_smoothing_margin_m": 0.0,
+                      "grid_resolution_m": 0.15,
+                      "corridor_width_m": 4.0,
+                      "max_search_cells": 1000,
+                  }}
+        observed = {}
+
+        def safe_route(_pathfinder, start, goal, obstacle_values,
+                       blocked_radius, *_args):
+            """记录 A* 实际硬净距参数并返回绕开代理的完整局部路线。"""
+            observed["obstacle_values"] = obstacle_values
+            observed["blocked_radius"] = blocked_radius
+            return np.asarray([start, [1.2, 0.0, 5.0], goal], dtype=np.float32)
+
+        result, _ = build_obstacle_scenario(
+            None, route, [obstacle], config, safe_route)
+        self.assertGreaterEqual(len(result), 3)
+        self.assertAlmostEqual(observed["obstacle_values"][0][3], 0.35)
+        self.assertAlmostEqual(observed["blocked_radius"], 0.625)
+
+    def test_smoothing_safety_uses_segments_not_only_curve_samples(self):
+        """曲线线段穿过障碍安全圆时应拒绝平滑候选。"""
+        candidate = np.asarray([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        obstacle = [[0.0, 0.0, 0.0, 0.5]]
+        self.assertFalse(_polyline_clear_of_obstacles(candidate, obstacle))
+        self.assertTrue(_polyline_clear_of_obstacles(
+            np.asarray([[-1.0, 0.0, 1.0], [1.0, 0.0, 1.0]]), obstacle))
 
     def test_goal_obstacle_uses_cumulative_route_fraction(self):
         """目标前障碍按累计行程百分比布置而非端点直线插值。"""

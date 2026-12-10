@@ -135,7 +135,6 @@ PYTHONPATH=. python scripts/obstacles/run_pedestrian_crossing_batch.py \
 | 场景 | `near_obstacle_avoid` | 绕过路线附近的障碍物 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_detour` | 双障碍门洞允许机器人通行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_bypass` | 双障碍门洞不满足安全通行条件，路线绕行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
-| 场景 | `edge_follow` | 沿可通行区域边缘行进 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 
 ## 相关文档
 
