@@ -65,6 +65,19 @@ bash scripts/environment/run_validation.sh \
   --config configs/default.yaml --count 4 --output outputs/rich-single-actions
 ```
 
+### 生成楼梯上行、掉头和下行轨迹
+
+使用楼梯示例配置，并先按本机环境修改场景目录、楼梯 GLB 目录和对应的 `parameters.csv` 路径。示例默认固定使用 `stair_000`；将 `navigation_scenarios.stair_asset_id` 设为 `null` 可按随机种子从可解析资产中抽取。若要查看楼梯 GLB 的渲染效果，同时将 `output.video` 和 `output.rgb_keyframes` 设为 `true`。
+
+```bash
+# 只生成一条 stair_up_down 路线，轨迹会逐级上行、顶部掉头后沿原路下行。
+bash scripts/environment/run_validation.sh \
+  --config configs/examples/stair-up-down.yaml \
+  --single --output outputs/stair-up-down
+```
+
+资产踏面进深小于 `navigation_scenarios.stair_tread_center_max_depth_m`（默认 0.5 m）时，轨迹会经过每级踏面中心；较宽踏面则沿楼梯 NavMesh 路径行走。输出 Tag 为 `stair_up_down`。
+
 ### 生成静态双障碍窄路通行或绕行
 
 在所用 YAML 的 `navigation_scenarios` 中启用固定窄路场景。`passage_classification: passable` 生成可安全通行的门洞，轨迹 Tag 为 `narrow_passage_detour`；设为 `bypass` 则生成必须绕行的门洞，Tag 为 `narrow_passage_bypass`。先在 `configs/default.yaml` 中设置：
