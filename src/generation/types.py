@@ -53,6 +53,7 @@ class PreparedRoute:
     motion_diagnostics: Any
     report: dict[str, Any]
     started_at: float
+    stair_placement: Any | None = None
 
 
 @dataclass(frozen=True)

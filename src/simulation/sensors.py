@@ -4,7 +4,8 @@ import numpy as np
 
 
 def build_navigation_sensors(config, habitat_api, vector_api, *, include_depth,
-                             anchor_height, include_topdown=False, scene_dir=None):
+                             anchor_height, include_topdown=False, scene_dir=None,
+                             pitch_rad=0.0, camera_height_m=None):
     """根据同一份相机配置生成传感器，并仅在请求俯视时读取 NavMesh。"""
     camera = config['camera']
     sensors = []
@@ -15,8 +16,10 @@ def build_navigation_sensors(config, habitat_api, vector_api, *, include_depth,
         sensor.sensor_type = sensor_type
         sensor.resolution = [camera['height'], camera['width']]
         sensor.hfov = camera['hfov_deg']
-        sensor.position = vector_api.Vector3(
-            0, config['motion']['camera_height_m'] - anchor_height, 0)
+        height = (float(camera_height_m) if camera_height_m is not None
+                  else float(config['motion']['camera_height_m']))
+        sensor.position = vector_api.Vector3(0, height - anchor_height, 0)
+        sensor.orientation = [float(pitch_rad), 0.0, 0.0]
         sensor.near = camera['near_m']
         sensor.far = (camera.get('depth_far_m', camera['far_m'])
                       if uuid == 'depth' else camera['far_m'])

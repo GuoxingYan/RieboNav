@@ -38,6 +38,10 @@ from src.generation.render import (RenderContext, render_and_record,
                                    _remove_render_obstacles, _validate_rgb_quality)
 from src.generation.report import build_final_report
 from src.core.geometry import minimum_horizontal_distance
+from src.config import resolve_path
+from src.stairs.assets import load_stair_assets
+from src.stairs.scenario import prepare_stair_placement
+from src.navigation.stair_trajectory import build_stair_round_trip
 
 
 def _copy_route_config(config):
@@ -239,7 +243,8 @@ def _render_prepared_visualizations(prepared_route, render_sim=None):
             prepared_route.pathfinder, prepared_route.points,
             prepared_route.frames, prepared_route.scene_dir, output_dir,
             config, prepared_route.island, prepared_route.obstacle,
-            prepared_route.scenario_obstacles_data)
+            prepared_route.scenario_obstacles_data,
+            navmesh_path=prepared_route.navmesh_path)
     if (config["output"].get("gaussian_navmesh_overlay", False)
             and not prepared_route.args.bake_only):
         if render_sim is None:
@@ -293,6 +298,7 @@ def _finish_prepared_route(prepared_route, render_sim=None):
         output_dir=prepared_route.output_dir, frames=prepared_route.frames,
         obstacle=prepared_route.obstacle,
         scenario_obstacles_data=prepared_route.scenario_obstacles_data,
+        stair_placement=prepared_route.stair_placement,
         trajectory_height=prepared_route.trajectory_height,
         trajectory_tags=prepared_route.trajectory_tags,
         path=prepared_route.path,
@@ -322,6 +328,7 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
     scene_started = time.perf_counter()
     scene = prepare_scene(args.scene_dir, config)
     scene_dir, stage_config = scene.directory, scene.stage
+    stage_config_path = scene.stage_path
     output_dir = args.output
     output_dir.mkdir(parents=True, exist_ok=True)
     collision_mesh, navmesh_path = scene.collision_mesh, scene.navmesh
@@ -357,7 +364,61 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
     largest_island = int(np.argmax([pathfinder.island_area(i) for i in range(pathfinder.num_islands)]))
     generation_profile = config["motion"].get("generation_profile", "rich")
     motion_diagnostics = None
-    if generation_profile == "rich":
+    scenario_config = config.get("navigation_scenarios", {})
+    scenario = None
+    if scenario_config.get("enabled", False):
+        scenario_mode = scenario_config.get("mode", "weighted_random")
+        if scenario_mode == "fixed":
+            scenario = scenario_config.get("fixed_type")
+        elif scenario_mode == "weighted_random":
+            scenario = choose_scenario(scenario_config.get("weights"),
+                                       config["navigation"]["seed"])
+        else:
+            raise ValueError("navigation_scenarios.mode 必须是 fixed 或 weighted_random")
+    stair_placement = None
+    if scenario == "stair_up_down":
+        asset_directory = resolve_path(scenario_config.get(
+            "stair_asset_directory",
+            "/data/projects/agent/simready/sand3d/.scratch/stair_batch/glb"))
+        parameters_csv = scenario_config.get("stair_parameters_csv")
+        if parameters_csv:
+            parameters_csv = resolve_path(parameters_csv)
+        stair_assets = load_stair_assets(asset_directory, parameters_csv)
+        selected_asset_id = scenario_config.get("stair_asset_id")
+        if selected_asset_id:
+            stair_assets = [asset for asset in stair_assets
+                            if asset.asset_id == selected_asset_id]
+        if not stair_assets:
+            raise RuntimeError(f"楼梯目录没有可解析资产：{asset_directory}")
+        stair_placement = prepare_stair_placement(
+            pathfinder, scene_dir, stair_assets, nav, config["navigation"]["seed"], hs,
+            scenario_config.get("stair_placement_attempts", 8))
+        navmesh_path = stair_placement.navmesh_path
+        pathfinder = hs.PathFinder()
+        if not pathfinder.load_nav_mesh(str(navmesh_path)):
+            raise RuntimeError(f"楼梯 NavMesh 加载失败：{navmesh_path}")
+        pathfinder.seed(config["navigation"]["seed"])
+        largest_island = int(np.argmax([
+            pathfinder.island_area(i) for i in range(pathfinder.num_islands)]))
+        stair_route = build_stair_round_trip(
+            pathfinder, stair_placement, config["motion"],
+            scenario_config.get("stair_tread_center_max_depth_m", 0.5))
+        points, frames = stair_route.route_points, stair_route.frames
+        island = int(pathfinder.get_island(points[0].astype(np.float32)))
+        path = hs.ShortestPath()
+        path.requested_start, path.requested_end = points[0], points[-1]
+        if not pathfinder.find_path(path):
+            raise RuntimeError("楼梯 NavMesh 无法连通路线首尾")
+        original_points, obstacle = points, None
+        motion_diagnostics = {
+            "generation_profile": generation_profile,
+            "stair_tread_count": len(stair_placement.asset.tread_centers),
+            "stair_tread_center_samples": stair_route.forced_tread_center_count,
+            "stair_turnaround_frame": stair_route.turnaround_index,
+            "stair_centerline_max_error_m": stair_route.centerline_max_error_m,
+            "stair_round_trip_validated": True,
+        }
+    elif generation_profile == "rich":
         batch_index = int(config["generation"].get("batch_index", 0))
         batch_size = int(config["generation"].get("batch_size", 1))
         points, island, frames, motion_diagnostics = build_rich_motion(
@@ -425,13 +486,14 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         original_points = np.asarray(path.points, dtype=np.float32)
         points, obstacle = plan_around_synthetic_obstacle(pathfinder, original_points, config)
         frames = build_motion(pathfinder, points, config)
-    scenario = None
     scenario_obstacles_data = []
     route_config = _copy_route_config(config)
     scenario_config = route_config["navigation_scenarios"]
     if scenario_config.get("enabled", False):
         mode = scenario_config.get("mode", "weighted_random")
-        if mode == "fixed":
+        if scenario is not None:
+            pass
+        elif mode == "fixed":
             scenario = scenario_config.get("fixed_type")
             if scenario not in SCENARIO_TAGS:
                 raise ValueError("navigation_scenarios.fixed_type 必须是支持的场景标签")
@@ -444,6 +506,12 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         if scenario == "edge_follow":
             points = build_edge_follow_scenario(pathfinder, points, route_config)
             scenario_obstacles_data = []
+        elif scenario == "stair_up_down":
+            scenario_obstacles_data = [{
+                "kind": "stair", "active": True,
+                "asset_path": str(stair_placement.collision_mesh_path),
+                "asset_id": stair_placement.asset.asset_id,
+            }]
         else:
             placement_attempts = int(scenario_config.get("placement_attempts", 6))
             placement_error = None
@@ -511,13 +579,13 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
     scenario_tag = (narrow_passage_result_tag(scenario_obstacles_data)
                     if scenario == "narrow_passage_detour" and scenario_obstacles_data
                     else scenario)
-    scenario_tag_applied = scenario == "edge_follow" or any(
+    scenario_tag_applied = scenario in ("edge_follow", "stair_up_down") or any(
         item.get("triggered") for item in scenario_obstacles_data)
     if scenario == "narrow_passage_detour" and scenario_obstacles_data:
         scenario_tag_applied = True
     trajectory_tags = merge_scenario_tag(trajectory_tags, scenario_tag,
                                          scenario_tag_applied)
-    if generation_profile == "rich":
+    if generation_profile == "rich" and scenario != "stair_up_down":
         final_motion_length = float(sum(np.linalg.norm(
             frames[index][0] - frames[index - 1][0])
             for index in range(1, len(frames))))
@@ -534,6 +602,13 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         if not pathfinder.find_path(scenario_path):
             raise RuntimeError("场景调整后的路线端点无法计算 NavMesh 距离")
         path = scenario_path
+        if scenario == "stair_up_down":
+            endpoint_distance = float(path.geodesic_distance)
+            traversal_distance = float(np.linalg.norm(
+                np.diff(np.asarray(points, dtype=np.float64), axis=0), axis=1).sum())
+            path.geodesic_distance = traversal_distance
+            motion_diagnostics["endpoint_geodesic_distance_m"] = endpoint_distance
+            motion_diagnostics["cumulative_distance_m"] = traversal_distance
     if obstacle and obstacle.get("triggered"):
         actual_positions = np.asarray([frame[0] for frame in frames], dtype=np.float64)
         minimum_clearance = minimum_horizontal_distance(
@@ -600,9 +675,10 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         density_report = {"enabled": False, "reason": "density filter disabled by configuration"}
     camera_buffer_ok = route_within_camera_buffer(
         points, camera_prior, config["navigation"].get("camera_trajectory_buffer_m", 0.0))
-    if scenario is not None and camera_prior is not None and not camera_buffer_ok:
+    if (scenario not in (None, "stair_up_down") and camera_prior is not None
+            and not camera_buffer_ok):
         raise RuntimeError("最终导航场景轨迹超出采集轨迹缓冲范围")
-    if not route_within_camera_buffer(
+    if scenario != "stair_up_down" and not route_within_camera_buffer(
             np.asarray([frame[0] for frame in frames]), camera_prior,
             config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
         raise RuntimeError("实际 NavMesh 移动轨迹离开 cameras.json 采集轨迹缓冲区")
@@ -643,6 +719,19 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         "obstacles": scenario_obstacles_data,
         "edge_distance_m": float(scenario_config.get("edge_distance_m", 0.6))
         if scenario == "edge_follow" else None,
+        "stair": ({
+            "asset_id": stair_placement.asset.asset_id,
+            "asset_path": str(stair_placement.asset.asset_path),
+            "up_axis": stair_placement.asset.up_axis,
+            "step_count": len(stair_placement.asset.tread_centers),
+            "step_rise_m": stair_placement.asset.step_rise_m,
+            "width_m": stair_placement.asset.width_m,
+            "tread_depth_m": stair_placement.asset.tread_depth_m,
+            "vertical_scale": stair_placement.asset.vertical_scale,
+            "transform": stair_placement.transform,
+            "navmesh_path": str(stair_placement.navmesh_path),
+            "navmesh_cache_key": stair_placement.cache_key,
+        } if stair_placement else None),
     } if scenario else None
     report["motion_generation"] = motion_diagnostics or {
         "generation_profile": "legacy",
@@ -685,7 +774,7 @@ def _run_route_impl(args, config, render_sim=None, render_enabled=True,
         obstacle=obstacle, scenario_obstacles_data=scenario_obstacles_data,
         trajectory_height=trajectory_height, trajectory_tags=trajectory_tags,
         path=path, motion_diagnostics=motion_diagnostics, report=report,
-        started_at=route_started)
+        started_at=route_started, stair_placement=stair_placement)
     if not render_enabled:
         if write_preflight:
             report["generation_phase"] = "preflight"

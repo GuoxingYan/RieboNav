@@ -432,7 +432,7 @@ def project_navmesh_world_to_topdown_pixels(triangles, extent, width, height):
 
 
 def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, island, obstacle=None,
-                  scenario_obstacles=None):
+                  scenario_obstacles=None, navmesh_path=None):
     """輸出軌跡、彩色 mesh/NavMesh 及 Gaussian/NavMesh 高分辨率頂視圖。"""
     import matplotlib
     matplotlib.use("Agg")
@@ -447,7 +447,8 @@ def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, isl
     scene_dir = Path(scene_dir)
     visual, output = config["visualization"], config["output"]
 
-    island_triangles, nav_bounds = _load_cached_navmesh(pathfinder, scene_dir / "wanda.navmesh")
+    island_triangles, nav_bounds = _load_cached_navmesh(
+        pathfinder, Path(navmesh_path) if navmesh_path else scene_dir / "wanda.navmesh")
     trajectory = np.asarray([frame[0] for frame in frames])
 
     if output["trajectory_topdown"]:
@@ -486,6 +487,8 @@ def topdown_plots(pathfinder, points, frames, scene_dir, output_dir, config, isl
     mesh_path = Path(stage["collision_asset"])
     if not mesh_path.is_absolute():
         mesh_path = scene_dir / mesh_path
+    if not mesh_path.is_file() and (scene_dir / mesh_path.name).is_file():
+        mesh_path = scene_dir / mesh_path.name
     bounds = (nav_bounds[0], nav_bounds[1], nav_bounds[2], nav_bounds[3])
 
     if output["mesh_navmesh_overlay"]:

@@ -104,6 +104,36 @@ def add_render_navigation_obstacles(sim, obstacles, config=None):
     return objects
 
 
+def add_render_stair(sim, placement):
+    """直接加载原始楼梯 GLB，并应用导航校准后的缩放与世界变换。"""
+    import habitat_sim
+    import magnum as mn
+
+    asset = placement.asset
+    mesh_path = Path(asset.asset_path)
+    if not mesh_path.is_file():
+        raise FileNotFoundError(f"楼梯 GLB 不存在：{mesh_path}")
+    template = habitat_sim.attributes.ObjectAttributes()
+    template.handle = f"stair_render_{mesh_path.stem}"
+    template.render_asset_handle = str(mesh_path)
+    template.collision_asset_handle = ""
+    template.scale = np.asarray(
+        [1.0, 1.0 / float(asset.vertical_scale), 1.0], dtype=np.float32)
+    template.compute_COM_from_shape = False
+    template.com = np.zeros(3, dtype=np.float32)
+    template.is_collidable = False
+    template.is_visibile = True
+    template_id = sim.get_object_template_manager().register_template(template)
+    obj = sim.get_rigid_object_manager().add_object_by_template_id(template_id)
+    transform = placement.transform
+    obj.translation = np.asarray(transform["translation"], dtype=np.float32)
+    half_yaw = float(transform["yaw_rad"]) * 0.5
+    obj.rotation = mn.Quaternion(
+        mn.Vector3(0.0, math.sin(half_yaw), 0.0), math.cos(half_yaw))
+    obj.motion_type = habitat_sim.physics.MotionType.KINEMATIC
+    return obj
+
+
 def composite_obstacle_rgb(rgb, obstacle, camera_position, yaw, camera_config):
     """将临时圆柱按当前 D435 针孔位姿投影到 Gaussian RGB 帧。"""
     if not obstacle or not obstacle.get("active", obstacle.get("triggered")):

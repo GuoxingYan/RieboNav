@@ -11,12 +11,14 @@ import habitat_sim as hs
 import magnum as mn
 import numpy as np
 from PIL import Image
+from habitat_sim.utils.common import quat_from_angle_axis
 
 from src.navigation.planner import yaw_quaternion, quaternion_xyzw
 from src.simulation.sensors import build_navigation_sensors
 from src.simulation.session import SimulatorSession
 from src.simulation.obstacles import (add_render_navigation_obstacles,
-                                      add_render_obstacle, composite_obstacle_rgb)
+                                      add_render_obstacle, add_render_stair,
+                                      composite_obstacle_rgb)
 from src.recording.mcap import mcap_camera_options, sanitize_depth
 from src.recording.trajectory_recorder import TrajectoryRecorder
 
@@ -39,6 +41,7 @@ class RenderContext:
     motion_diagnostics: Any
     report: dict
     render_sim: Any = None
+    stair_placement: Any = None
 
 
 def _remove_render_obstacles(sim, render_obstacle, scenario_render_obstacles):
@@ -100,11 +103,23 @@ def render_and_record(context: RenderContext):
     if not args.bake_only:
         camera = config["camera"]
         simulator_cfg = hs.SimulatorConfiguration()
-        simulator_cfg.scene_id = str(scene_dir / "wanda.stage_config.json")
+        simulator_cfg.scene_id = str(
+            context.stair_placement.stage_config_path if context.stair_placement
+            else scene_dir / ".stair_navmesh_cache" / "wanda.stage_config.json")
         simulator_cfg.enable_physics = False; simulator_cfg.load_semantic_mesh = False; simulator_cfg.gpu_device_id = 0
+        stair_scenario = context.stair_placement is not None
+        scenario_config = config.get("navigation_scenarios", {})
+        camera_height = (float(scenario_config.get("stair_camera_height_m",
+                                                   config["motion"]["camera_height_m"]))
+                         if stair_scenario
+                         else float(config["motion"]["camera_height_m"]))
+        camera_pitch = (math.radians(float(scenario_config.get(
+            "stair_camera_pitch_deg", 0.0))) if stair_scenario else 0.0)
         sensors = build_navigation_sensors(
             config, hs, mn, include_depth=config["output"].get("mcap", False),
-            anchor_height=trajectory_height)
+            anchor_height=trajectory_height,
+            pitch_rad=camera_pitch,
+            camera_height_m=camera_height if stair_scenario else None)
         agent = hs.agent.AgentConfiguration(); agent.sensor_specifications = sensors
         render_times, image_stds, frame_records = [], [], []
         video_path = output_dir / "navigation_rgb.mp4"
@@ -121,9 +136,16 @@ def render_and_record(context: RenderContext):
                 raise RuntimeError("RGB/Depth 渲染需要启用 CUDA")
             render_obstacle = add_render_obstacle(sim, obstacle)
             scenario_render_obstacles = add_render_navigation_obstacles(
-                sim, [item for item in scenario_obstacles_data if item.get("active", True)],
+                sim, [item for item in scenario_obstacles_data
+                      if item.get("active", True) and item.get("kind") != "stair"],
                 config)
+            if context.stair_placement is not None:
+                scenario_render_obstacles.append(add_render_stair(
+                    sim, context.stair_placement))
             keyframe_indices = {0, len(frames) // 2, len(frames) - 1}
+            if context.stair_placement is not None and frames:
+                keyframe_indices.update(int(round((len(frames) - 1) * fraction))
+                                        for fraction in (0.25, 0.45, 0.55, 0.75))
             if obstacle and obstacle.get("triggered"):
                 distances_to_obstacle = [float(np.linalg.norm(position[[0, 2]]
                     - np.asarray(obstacle["center"])[[0, 2]])) for position, _, _ in frames]
@@ -141,7 +163,7 @@ def render_and_record(context: RenderContext):
                     output_dir, output_dir.name, config["output"], camera_info,
                     config["motion"]["fps"], metadata={
                         "route_length_m": float(path.geodesic_distance),
-                        "camera_height_m": float(config["motion"]["camera_height_m"]),
+                        "camera_height_m": camera_height,
                         "linear_speed_mps": float(config["motion"]["linear_speed_mps"]),
                         "angular_speed_radps": float(config["motion"]["angular_speed_radps"]),
                         **mcap_camera_options(camera, config["motion"]["fps"]),
@@ -155,17 +177,20 @@ def render_and_record(context: RenderContext):
                     rgb = composite_obstacle_rgb(
                         rgb, obstacle,
                         position + np.array([0,
-                            config["motion"]["camera_height_m"] - trajectory_height, 0]),
+                            camera_height - trajectory_height, 0]),
                         yaw, camera)
                     render_times.append(time.perf_counter() - render_start)
                     image_stds.append(float(rgb.std()))
                     if config["output"].get("rgb_keyframes", False) and index in keyframe_indices:
                         Image.fromarray(rgb).save(output_dir / f"rgb_{index:04d}.png")
                     camera_position = position + np.array([0,
-                        config["motion"]["camera_height_m"] - trajectory_height, 0])
+                        camera_height - trajectory_height, 0])
                     frame_records.append({"frame_index": index, "timestamp_s": float(timestamp),
                                           "position": [float(x) for x in camera_position],
-                                          "xyzw": quaternion_xyzw(state.rotation)})
+                                          "xyzw": quaternion_xyzw(
+                                              state.rotation * quat_from_angle_axis(
+                                                  camera_pitch,
+                                                  np.array([1.0, 0.0, 0.0])))})
                     depth = None
                     if config["output"].get("mcap", False):
                         depth = np.asarray(observations["depth"], dtype=np.float32)
@@ -194,7 +219,7 @@ def render_and_record(context: RenderContext):
                               "fx": camera["width"] / (2 * math.tan(math.radians(camera["hfov_deg"]) / 2)),
                               "fy": camera["width"] / (2 * math.tan(math.radians(camera["hfov_deg"]) / 2)),
                               "cx": (camera["width"] - 1) / 2, "cy": (camera["height"] - 1) / 2,
-                              "height_m": config["motion"]["camera_height_m"],
+                              "height_m": camera_height,
                               "note": "标称 RGB FoV 的针孔近似，无畸变，不是逐机标定内参"})
         report.setdefault("performance", {}).update(
             _render_timing_summary(render_times, recording_loop_seconds))

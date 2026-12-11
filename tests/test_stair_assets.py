@@ -1,0 +1,97 @@
+"""中文文件说明：验证楼梯 GLB 的坐标转换、踏面提取和批量资产筛选。"""
+
+import csv
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from src.stairs.assets import asset_to_habitat, load_stair_assets
+
+
+ASSET_DIR = Path(
+    "/data/projects/agent/simready/sand3d/.scratch/stair_batch/glb")
+PARAMETERS_CSV = ASSET_DIR.parent / "parameters.csv"
+
+
+class StairCoordinateTest(unittest.TestCase):
+    """验证不同输入上轴变换到 Habitat Y-up 的几何约定。"""
+
+    def test_asset_to_habitat_rotates_z_up_and_restores_height(self):
+        """Z-up 点先按原竖直比例恢复，再绕 X 轴转为 Y-up。"""
+        result = asset_to_habitat(np.asarray([[1.0, 2.0, 3.0]]), "Z", 2.0)
+        np.testing.assert_allclose(result, [[1.0, 1.5, -2.0]])
+
+
+@unittest.skipUnless(ASSET_DIR.is_dir() and PARAMETERS_CSV.is_file(),
+                     "楼梯批次资产目录不可用")
+class StairAssetsTest(unittest.TestCase):
+    """使用楼梯生成器实际产物验证几何解析和尺寸恢复。"""
+
+    def test_stair_000_restores_generator_riser_and_tread_center(self):
+        """楼梯踏面中心映射至 Habitat Y-up 后应恢复生成参数阶高。"""
+        stair = next(item for item in load_stair_assets(ASSET_DIR)
+                     if item.asset_id == "stair_000")
+
+        self.assertEqual(len(stair.tread_centers), 6)
+        self.assertAlmostEqual(stair.step_rise_m, 1.0 / 6.0, delta=0.01)
+        self.assertAlmostEqual(stair.width_m, 3.0525, delta=0.02)
+        self.assertAlmostEqual(stair.tread_depth_m, 0.315, delta=0.015)
+        self.assertLess(float(np.max(np.abs(stair.tread_centers[:, 0]))), 0.01)
+        self.assertTrue(np.all(np.diff(stair.tread_centers[:, 1]) > 0))
+
+    def test_loader_orders_straight_l_turn_u_turn_and_winder_steps(self):
+        """四种布局都按实际踏面高度递增，扇形结构包含转角踏面。"""
+        expected = {"stair_000": 6, "stair_025": 12,
+                    "stair_050": 18, "stair_075": 22}
+        stairs = {item.asset_id: item for item in load_stair_assets(ASSET_DIR)}
+        for asset_id, count in expected.items():
+            with self.subTest(asset_id=asset_id):
+                stair = stairs[asset_id]
+                self.assertEqual(len(stair.tread_centers), count)
+                self.assertTrue(np.all(np.diff(stair.tread_centers[:, 1]) > 0))
+                self.assertTrue(np.allclose(stair.tread_normals[:, 1], 1.0,
+                                            atol=1e-4))
+        self.assertEqual(stairs["stair_075"].kind, "winder")
+
+    def test_loader_accepts_all_generated_batch_assets(self):
+        """生成批次的 100 个资产均可读取，且稳定按文件名排序。"""
+        stairs = load_stair_assets(ASSET_DIR)
+        self.assertEqual(len(stairs), 100)
+        self.assertEqual(stairs[0].asset_id, "stair_000")
+        self.assertEqual(stairs[-1].asset_id, "stair_099")
+        for stair in stairs:
+            with self.subTest(asset_id=stair.asset_id):
+                self.assertTrue(np.allclose(stair.tread_normals[:, 1], 1.0,
+                                            atol=1e-4))
+                self.assertGreaterEqual(stair.step_rise_m, 0.12)
+                self.assertLessEqual(stair.step_rise_m, 0.23)
+
+    def test_loader_skips_corrupt_or_parameter_mismatched_asset(self):
+        """损坏网格和阶高比例不合理的 CSV 记录不会进入候选资产。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copyfile(ASSET_DIR / "stair_000.glb", root / "stair_000.glb")
+            shutil.copyfile(ASSET_DIR / "stair_001.glb", root / "stair_001.glb")
+            (root / "stair_002.glb").write_bytes(b"not a GLB")
+            shutil.copyfile(PARAMETERS_CSV, root / "parameters.csv")
+            with PARAMETERS_CSV.open(encoding="utf-8-sig", newline="") as source:
+                rows = list(csv.DictReader(source))
+            selected = [row for row in rows if row["id"] in {
+                "stair_000", "stair_001", "stair_002"}]
+            selected[0]["height_scale"] = "1000"
+            with (root / "parameters.csv").open("w", encoding="utf-8",
+                                                 newline="") as output:
+                writer = csv.DictWriter(output, fieldnames=selected[0].keys())
+                writer.writeheader()
+                writer.writerows(selected)
+
+            stairs = load_stair_assets(root)
+
+        self.assertEqual([item.asset_id for item in stairs], ["stair_001"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,7 @@ SCENARIO_TAGS = {
     "narrow_passage_detour",
     "edge_follow",
     "near_obstacle_avoid",
+    "stair_up_down",
 }
 TAG_ORDER = (
     "in_place_rotation_minor", "in_place_rotation_moderate", "in_place_rotation_major",
@@ -24,6 +25,7 @@ TAG_ORDER = (
     "obstacle_goal_bypass", "narrow_passage_detour", "edge_follow",
     "narrow_passage_bypass",
     "near_obstacle_avoid",
+    "stair_up_down",
 )
 
 

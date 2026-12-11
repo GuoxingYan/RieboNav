@@ -47,7 +47,7 @@ def navmesh_cache_matches(cached, requested):
     )
 
 
-def build_navmesh_settings(nav_config, habitat_api):
+def build_navmesh_settings(nav_config, habitat_api, include_static_objects=False):
     """把项目配置映射为 Habitat NavMeshSettings，零边缘误差保留默认值。"""
     requested = navmesh_cache_settings(nav_config)
     settings = habitat_api.NavMeshSettings()
@@ -60,6 +60,7 @@ def build_navmesh_settings(nav_config, habitat_api):
     settings.agent_max_slope = nav_config["max_slope_deg"]
     if nav_config["edge_max_error_m"] > 0:
         settings.edge_max_error = nav_config["edge_max_error_m"]
+    settings.include_static_objects = bool(include_static_objects)
     return settings
 
 
@@ -69,11 +70,9 @@ def bake_scene_navmesh(scene_dir, nav_config, habitat_api=None):
         import habitat_sim as habitat_api
 
     scene_dir = Path(scene_dir)
-    stage_path = scene_dir / "wanda.stage_config.json"
-    stage = json.loads(stage_path.read_text(encoding="utf-8"))
-    collision_mesh = Path(stage["collision_asset"])
-    if not collision_mesh.is_absolute():
-        collision_mesh = scene_dir / collision_mesh
+    from src.simulation.scene import prepare_scene
+    scene = prepare_scene(scene_dir, {"scene": {"directory": str(scene_dir)}})
+    collision_mesh = scene.collision_mesh
     requested = navmesh_cache_settings(nav_config)
     settings = build_navmesh_settings(nav_config, habitat_api)
     simulator_config = habitat_api.SimulatorConfiguration()

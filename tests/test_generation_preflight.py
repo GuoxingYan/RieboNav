@@ -78,6 +78,9 @@ class GenerationPreflightTest(unittest.TestCase):
                     return False
 
             with (
+                mock.patch("src.generation.batch.prepare_scene",
+                           return_value=SimpleNamespace(
+                               stage_path=root / "runtime-stage.json")),
                 mock.patch("src.generation.batch.navmesh_cache_matches",
                            return_value=True),
                 mock.patch("src.generation.batch.bake_scene_navmesh"),
@@ -165,6 +168,8 @@ class GenerationPreflightTest(unittest.TestCase):
                            return_value=True),
                 mock.patch("src.generation.batch.SimulatorSession",
                            side_effect=AssertionError("不应创建 Simulator")),
+                mock.patch("src.generation.batch.prepare_scene",
+                           side_effect=AssertionError("无待渲染路线时不应准备场景")),
                 mock.patch("src.generation.batch.build_navigation_sensors",
                            side_effect=AssertionError("不应构造渲染传感器")),
                 mock.patch("src.generation.batch.write_batch_manifest"),
@@ -222,6 +227,9 @@ class GenerationPreflightTest(unittest.TestCase):
                     session = mock.MagicMock()
                     session.__enter__.return_value = "shared-simulator"
                     with (
+                        mock.patch("src.generation.batch.prepare_scene",
+                                   return_value=SimpleNamespace(
+                                       stage_path=root / "runtime-stage.json")),
                         mock.patch("src.generation.batch.navmesh_cache_matches",
                                    return_value=True),
                         mock.patch("src.generation.batch.build_navigation_sensors",

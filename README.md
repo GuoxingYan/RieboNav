@@ -135,11 +135,13 @@ PYTHONPATH=. python scripts/obstacles/run_pedestrian_crossing_batch.py \
 | 场景 | `near_obstacle_avoid` | 绕过路线附近的障碍物 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_detour` | 双障碍门洞允许机器人通行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_bypass` | 双障碍门洞不满足安全通行条件，路线绕行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
+| 场景 | `stair_up_down` | 逐级踩踏面中心上行、顶部掉头并逆序下行 | [楼梯逐级往返](docs/navigation-scenarios.md#楼梯逐级往返) |
 
 ## 相关文档
 
 - [部署与运行说明](docs/deployment.md)：环境、场景准备、常用运行方式和输出内容。
 - [静态障碍导航场景](docs/navigation-scenarios.md)：障碍场景类型、窄路分类与标签。
+- [楼梯逐级往返](docs/navigation-scenarios.md#楼梯逐级往返)：楼梯资产校准、场景 NavMesh 缓存与往返路线配置。
 - [动态行人与避障数据生成](docs/dynamic-pedestrian-pipeline.md)：行人数据输入和生成流程。
 - [动态行人验证记录](docs/dynamic-pedestrians.md)与[动态避障实验记录](docs/dynamic-avoidance.md)：历史验证条件、结果和限制。
 - [轨迹数据格式与标签规范](docs/pose-schema.md)：位姿、视频和轨迹标签格式。

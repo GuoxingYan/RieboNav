@@ -37,6 +37,8 @@ class NavigationScenarioTest(unittest.TestCase):
         tags = merge_scenario_tag(["near_obstacle_avoid", "straight_forward"],
                                   "near_obstacle_avoid", True)
         self.assertEqual(tags, ["straight_forward", "near_obstacle_avoid"])
+        self.assertEqual(merge_scenario_tag([], "stair_up_down", True),
+                         ["stair_up_down"])
         bypass_tags = merge_scenario_tag(["straight_forward"],
                                          "narrow_passage_bypass", True)
         self.assertEqual(bypass_tags,

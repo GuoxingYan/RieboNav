@@ -21,6 +21,7 @@ from src.recording.manifest import write_batch_manifest
 from src.simulation.navmesh import (bake_scene_navmesh, navmesh_cache_matches,
                                     navmesh_cache_settings)
 from src.simulation.session import SimulatorSession
+from src.simulation.scene import prepare_scene
 
 
 def _failure_diagnostics(error):
@@ -120,9 +121,17 @@ def run_batch(args, config):
     finalization_seconds = 0.0
     rendered_count = 0
     simulator_context = nullcontext(None)
-    if prepared and not args.bake_only:
+    scenario_config = config.get("navigation_scenarios", {})
+    scenario_weights = scenario_config.get("weights", {})
+    route_specific_scene = (
+        scenario_config.get("enabled", False)
+        and (scenario_config.get("fixed_type") == "stair_up_down"
+             or (scenario_config.get("mode") == "weighted_random"
+                 and float(scenario_weights.get("stair_up_down", 0.0)) > 0)))
+    if prepared and not args.bake_only and not route_specific_scene:
+        scene_resources = prepare_scene(scene_dir, config)
         sim_config = hs.SimulatorConfiguration()
-        sim_config.scene_id = str((scene_dir / 'wanda.stage_config.json').resolve())
+        sim_config.scene_id = str(scene_resources.stage_path.resolve())
         sim_config.enable_physics = False
         sim_config.load_semantic_mesh = False
         agent = hs.agent.AgentConfiguration()
