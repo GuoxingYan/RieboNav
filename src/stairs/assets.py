@@ -38,6 +38,7 @@ class StairAsset:
     top_landing_center: np.ndarray
     vertical_scale: float
     source_bounds: np.ndarray
+    turn_landing_center: np.ndarray | None = None
 
 
 def _read_glb(path):
@@ -246,6 +247,7 @@ def _parse_asset(path, row):
                               expected_rise_scaled)
     centers, normals, names = [], [], []
     landing_centers = []
+    turn_landing_centers = []
     tread_bounds = []
     asset_vertices = []
     for index, node in enumerate(document["nodes"]):
@@ -258,6 +260,9 @@ def _parse_asset(path, row):
         if name == "top_landing":
             landing_center, _, _ = _surface_center(triangles, up_axis)
             landing_centers.append(landing_center)
+        if name == "turn_landing":
+            turn_center, _, _ = _surface_center(triangles, up_axis)
+            turn_landing_centers.append(turn_center)
         if not _TREAD_NODE.fullmatch(name):
             continue
         center, normal, _ = _surface_center(triangles, up_axis)
@@ -304,7 +309,25 @@ def _parse_asset(path, row):
         top_landing_center=asset_to_habitat(
             landing_centers[0], up_axis, vertical_scale),
         vertical_scale=vertical_scale, source_bounds=raw_bounds,
+        turn_landing_center=(asset_to_habitat(
+            turn_landing_centers[0], up_axis, vertical_scale)
+            if turn_landing_centers else None),
     )
+
+
+def stair_route_centers(asset):
+    """将转角平台中心插入首个梯段与后续踏面之间。"""
+    centers = np.asarray(asset.tread_centers, dtype=np.float64)
+    if asset.turn_landing_center is None:
+        return centers.copy()
+    first_flight_count = sum(
+        name.startswith("flight_0_tread_")
+        for name in asset.tread_node_names)
+    if not 0 < first_flight_count < len(centers):
+        raise ValueError("楼梯转角平台无法关联到两个普通梯段")
+    return np.vstack((centers[:first_flight_count],
+                      np.asarray(asset.turn_landing_center, dtype=np.float64),
+                      centers[first_flight_count:]))
 
 
 def load_stair_assets(directory, parameters_csv=None):
@@ -329,4 +352,5 @@ def load_stair_assets(directory, parameters_csv=None):
     return assets
 
 
-__all__ = ["StairAsset", "asset_to_habitat", "load_stair_assets"]
+__all__ = ["StairAsset", "asset_to_habitat", "load_stair_assets",
+           "stair_route_centers"]

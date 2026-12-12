@@ -87,6 +87,34 @@ class StairTrajectoryTest(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(positions[:, 0]))), 1e-8)
         self.assertEqual(trajectory.centerline_max_error_m, 0.0)
 
+    def test_turning_flight_route_visits_intermediate_landing(self):
+        """L/U 形梯段之间先经过转角平台，再沿第二段踏面上行。"""
+        asset = StairAsset(
+            **{**self.asset.__dict__,
+               "tread_centers": np.asarray([
+                   [0.0, 0.25, 1.0], [0.0, 0.5, 0.5],
+                   [0.5, 0.75, 0.0], [1.0, 1.0, 0.0]]),
+               "tread_node_names": (
+                   "flight_0_tread_00", "flight_0_tread_01",
+                   "flight_1_tread_00", "flight_1_tread_01"),
+               "turn_landing_center": np.asarray([0.0, 0.5, 0.0]),
+               "top_landing_center": np.asarray([1.0, 1.0, -0.5])})
+        placement = StairPlacement(
+            asset, self.placement.translation, self.placement.yaw_rad,
+            self.placement.transform, self.placement.navmesh_path,
+            self.placement.cache_key, self.placement.collision_mesh_path,
+            self.placement.stage_config_path, self.placement.entry_point)
+
+        trajectory = build_stair_round_trip(
+            _FlatPathfinder(), placement, self.motion)
+
+        self.assertEqual(len(trajectory.tread_centers_up), 4)
+        self.assertTrue(np.any(np.all(np.isclose(
+            trajectory.route_points, asset.turn_landing_center), axis=1)))
+        turn_frames = [frame for frame in trajectory.frames
+                       if np.allclose(frame[0], asset.turn_landing_center)]
+        self.assertTrue(turn_frames)
+
     def test_wide_treads_follow_navmesh_without_forcing_tread_centers(self):
         """进深达到阈值时使用 NavMesh 路径，路线节点不逐级锁定踏面中心。"""
         wide_asset = StairAsset(

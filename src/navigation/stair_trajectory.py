@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from src.stairs.assets import stair_route_centers
 from src.stairs.scenario import transform_stair_points
 
 
@@ -44,11 +45,14 @@ def build_stair_round_trip(pathfinder, placement, motion_config,
     transform = placement.transform
     centers = transform_stair_points(
         asset.tread_centers, transform["translation"], transform["yaw_rad"])
+    route_centers = transform_stair_points(
+        stair_route_centers(asset), transform["translation"],
+        transform["yaw_rad"])
     landing = transform_stair_points(
         asset.top_landing_center, transform["translation"], transform["yaw_rad"])
     sample_centers = (asset.tread_depth_m
                       < float(tread_center_max_depth_m))
-    ordered = (np.vstack((placement.entry_point, centers, landing))
+    ordered = (np.vstack((placement.entry_point, route_centers, landing))
                if sample_centers else
                np.vstack((placement.entry_point, landing)))
     nav_centers = []
@@ -59,7 +63,13 @@ def build_stair_round_trip(pathfinder, placement, motion_config,
         if (not np.isfinite(snapped).all()
                 or np.linalg.norm(snapped[[0, 2]] - point[[0, 2]]) > 0.01
                 or abs(float(snapped[1] - point[1])) > vertical_limit):
-            raise RuntimeError("楼梯踏面中心无法吸附到同一水平位置的 NavMesh")
+            horizontal_error = float(np.linalg.norm(
+                snapped[[0, 2]] - point[[0, 2]]))
+            vertical_error = abs(float(snapped[1] - point[1]))
+            raise RuntimeError(
+                f"楼梯第 {point_index} 个踏面/平台中心无法吸附到 NavMesh "
+                f"（水平偏差 {horizontal_error:.3f} m，"
+                f"竖直偏差 {vertical_error:.3f} m）")
         point_on_navmesh = point.copy()
         point_on_navmesh[1] = snapped[1]
         if not pathfinder.is_navigable(point_on_navmesh.astype(np.float32), 0.05):
@@ -68,8 +78,14 @@ def build_stair_round_trip(pathfinder, placement, motion_config,
     nav_centers = np.asarray(nav_centers)
     entry = nav_centers[0]
     if sample_centers:
-        centers, landing = nav_centers[1:-1], nav_centers[-1]
-        ascent = np.vstack((entry, centers, landing))
+        route_centers, landing = nav_centers[1:-1], nav_centers[-1]
+        centers = route_centers.copy()
+        if asset.turn_landing_center is not None:
+            first_flight_count = sum(
+                name.startswith("flight_0_tread_")
+                for name in asset.tread_node_names)
+            centers = np.delete(centers, first_flight_count, axis=0)
+        ascent = np.vstack((entry, route_centers, landing))
     else:
         landing = nav_centers[-1]
         ascent = _navmesh_route(pathfinder, entry, landing)

@@ -14,7 +14,7 @@ import numpy as np
 from src.simulation.navmesh import (build_navmesh_settings,
                                     navmesh_cache_settings)
 from src.stairs.assets import (_mesh_triangles, _read_glb, _world_matrices,
-                               asset_to_habitat)
+                               asset_to_habitat, stair_route_centers)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -295,7 +295,7 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
                 entry_point = transform_stair_points(
                     entry_local, translation, yaw)
                 stair_points = np.vstack((entry_point, transform_stair_points(
-                    np.vstack((asset.tread_centers,
+                    np.vstack((stair_route_centers(asset),
                                asset.top_landing_center)), translation, yaw)))
                 finder = habitat_api.PathFinder()
                 if finder.load_nav_mesh(str(navmesh_path)) and _stair_points_connected(
@@ -323,7 +323,7 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
                     entry_point = transform_stair_points(
                         entry_local, translation, yaw)
                     stair_points = np.vstack((entry_point, transform_stair_points(
-                        np.vstack((asset.tread_centers,
+                        np.vstack((stair_route_centers(asset),
                                    asset.top_landing_center)), translation, yaw)))
                     if not _stair_points_connected(simulator.pathfinder,
                                                   stair_points):
@@ -343,7 +343,7 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
                 if not finder.load_nav_mesh(str(navmesh_path)):
                     raise RuntimeError("新烘焙的楼梯 NavMesh 无法重新加载")
                 stair_points = transform_stair_points(
-                    np.vstack((asset.tread_centers,
+                    np.vstack((stair_route_centers(asset),
                                asset.top_landing_center)), translation, yaw)
                 entry_point = transform_stair_points(
                     entry_local, translation, yaw)

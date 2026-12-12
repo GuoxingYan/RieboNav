@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from src.stairs.assets import asset_to_habitat, load_stair_assets
+from src.stairs.assets import (asset_to_habitat, load_stair_assets,
+                               stair_route_centers)
 
 
 ASSET_DIR = Path(
@@ -55,6 +56,13 @@ class StairAssetsTest(unittest.TestCase):
                 self.assertTrue(np.allclose(stair.tread_normals[:, 1], 1.0,
                                             atol=1e-4))
         self.assertEqual(stairs["stair_075"].kind, "winder")
+        self.assertIsNone(stairs["stair_000"].turn_landing_center)
+        for asset_id in ("stair_025", "stair_050"):
+            stair = stairs[asset_id]
+            route_centers = stair_route_centers(stair)
+            self.assertEqual(len(route_centers), len(stair.tread_centers) + 1)
+            self.assertTrue(np.any(np.all(np.isclose(
+                route_centers, stair.turn_landing_center), axis=1)))
 
     def test_loader_accepts_all_generated_batch_assets(self):
         """生成批次的 100 个资产均可读取，且稳定按文件名排序。"""
