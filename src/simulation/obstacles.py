@@ -1,4 +1,4 @@
-"""在 Habitat-GS 中创建障碍物外观并将障碍物投影到 RGB 帧。"""
+"""在 Habitat-GS 中创建障碍物、楼梯和楼梯专用灯光，并处理临时圆柱的投影。"""
 
 import math
 import tempfile
@@ -104,13 +104,33 @@ def add_render_navigation_obstacles(sim, obstacles, config=None):
     return objects
 
 
-def add_render_stair(sim, placement):
-    """直接加载原始楼梯 GLB，并应用导航校准后的缩放与世界变换。"""
+def _stair_lighting(sim, yaw, hs, mn):
+    """按放置方向旋转主光和环境补光，使用独立灯组避免修改场景默认光照。"""
+    from src.stairs.occlusion import KEY_DIRECTION
+
+    c, s = math.cos(yaw), math.sin(yaw)
+    rotation = np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
+    # 方向从物体指向光源，Habitat 的 w=0 定向光使用反向的入射向量。
+    rig = ((KEY_DIRECTION, (1.85, 1.80, 1.67)),
+           ((-.86, .63, -.53), (.74, .81, .93)),
+           ((-.24, .63, 1.), (.55, .61, .69)),
+           ((.48, -.66, -1.), (.31, .285, .25)),
+           ((-.68, -.51, .67), (.31, .285, .25)))
+    lights = [hs.gfx.LightInfo(vector=mn.Vector4(*(-rotation @ direction), 0.),
+                               color=mn.Color3(*color), model=hs.gfx.LightPositionModel.Global)
+              for direction, color in rig]
+    key = f"stair_daylight_{yaw.hex()}"
+    sim.set_light_setup(lights, key)
+    return key
+
+
+def add_render_stair(sim, placement, *, visual_path=None):
+    """在同一校准位姿加载原始或带光照的楼梯，碰撞继续使用独立的导航网格。"""
     import habitat_sim
     import magnum as mn
 
     asset = placement.asset
-    mesh_path = Path(asset.asset_path)
+    mesh_path = Path(visual_path or asset.asset_path)
     if not mesh_path.is_file():
         raise FileNotFoundError(f"楼梯 GLB 不存在：{mesh_path}")
     template = habitat_sim.attributes.ObjectAttributes()
@@ -124,8 +144,12 @@ def add_render_stair(sim, placement):
     template.is_collidable = False
     template.is_visibile = True
     template_id = sim.get_object_template_manager().register_template(template)
-    obj = sim.get_rigid_object_manager().add_object_by_template_id(template_id)
     transform = placement.transform
+    lighting = {}
+    if visual_path is not None:
+        lighting["light_setup_key"] = _stair_lighting(
+            sim, float(transform["yaw_rad"]), habitat_sim, mn)
+    obj = sim.get_rigid_object_manager().add_object_by_template_id(template_id, **lighting)
     obj.translation = np.asarray(transform["translation"], dtype=np.float32)
     half_yaw = float(transform["yaw_rad"]) * 0.5
     obj.rotation = mn.Quaternion(

@@ -69,16 +69,30 @@ bash scripts/environment/run_validation.sh \
 
 ### 生成楼梯上行、掉头和下行轨迹
 
-使用楼梯示例配置，并先按本机环境修改场景目录、楼梯 GLB 目录和对应的 `parameters.csv` 路径。示例默认固定使用 `stair_000`；将 `navigation_scenarios.stair_asset_id` 设为 `null` 可按随机种子从可解析资产中抽取。若要查看楼梯 GLB 的渲染效果，同时将 `output.video` 和 `output.rgb_keyframes` 设为 `true`。
+[楼梯示例配置](configs/examples/stairs-glb.yaml) 在智寓场景固定放置 `data/stairs_glb/stair-exterior-concrete-pt.glb`。轨迹从梯脚出发，逐级上行，在顶部平滑掉头 180°，沿原路下楼。输入为已准备好的 Habitat Y-up 场景和 GLB，不需要 `parameters.csv`。
+
+场景与楼梯 GLB 在本地准备。示例使用的六款完整楼梯来自 [Pascal 楼梯资产目录](https://github.com/kruschdev/pascal-plugin-stairs/tree/main/assets/cad)，将所需的 `stair-*.glb` 放入 `data/stairs_glb/`。复现下方固定位置还需要对应的智寓场景。
+
+| 上楼 · 第 66 帧 | 顶部掉头 · 第 119 帧 | 下楼 · 第 198 帧 |
+| :---: | :---: | :---: |
+| ![逐级上行，两边为金属栏杆](docs/assets/stair-ascent.png) | ![在顶部开始转向，看到前方铺装和竹林](docs/assets/stair-turn.png) | ![沿原梯段中心线下楼](docs/assets/stair-descent.png) |
+
+以上为同一条 10 帧/秒实录。相机在掉头时从俯视 15° 平滑调至 50°，回到梯脚前再抬头。删除示例中的 `stair_descent_pitch_deg` 可保持固定俯角。
+
+默认会为这批无贴图楼梯生成独立的[材质和光照缓存](docs/navigation-scenarios.md#楼梯材质与抗锯齿)，修复立板重叠造成的闪烁。首次录制需要烘焙外观，后续同款模型可以复用。想对比原始 GLB 时，在 `navigation_scenarios` 中设 `stair_render_mode: original`，另选输出目录。
 
 ```bash
 # 只生成一条 stair_up_down 路线，轨迹会逐级上行、顶部掉头后沿原路下行。
 bash scripts/environment/run_validation.sh \
-  --config configs/examples/stair-up-down.yaml \
-  --single --output outputs/stair-up-down
+  --config configs/examples/stairs-glb.yaml \
+  --single --output outputs/stair-glb-demo
 ```
 
-资产踏面进深小于 `navigation_scenarios.stair_tread_center_max_depth_m`（默认 0.5 m）时，轨迹会经过每级踏面中心；较宽踏面则沿楼梯 NavMesh 路径行走。输出 Tag 为 `stair_up_down`。
+在 `outputs/stair-glb-demo/route_0000/` 查看 `navigation_rgb.mp4`、`navigation_poses.json` 和 `validation.json`。路线带有 `stair_up_down` 标签，报告中的 `motion_generation.motion_events` 记录上行、掉头和下行的起止帧。进深小于 0.5 m 的踏面在上下行都必须经过水平中心，进深达到 0.5 m 时允许沿 NavMesh 最短路行走。
+
+- 选择其他楼梯时，将 `navigation_scenarios.stair_placement_anchor` 设为 `null`，并将 `stair_asset_id` 填为目录内 GLB 的文件名（不含扩展名）。两项都为 `null` 时按种子抽取资产和位置。
+- 示例按 0.10 m 代理宽度、0.45 m 高度、0.28 m 最大跨阶做中心线采样。批量入口在参数变化时会重新烘焙场景的基础 NavMesh。要复用原有网格，可用独立场景目录。实际底盘请按自身尺寸重新验收。
+- 带生成器参数清单的楼梯可用 [stair-up-down.yaml](configs/examples/stair-up-down.yaml)。[楼梯场景说明](docs/navigation-scenarios.md#楼梯逐级往返) 介绍了坐标、碰撞代理和缓存。
 
 ### 生成静态双障碍窄路通行或绕行
 
@@ -150,7 +164,7 @@ PYTHONPATH=. python scripts/obstacles/run_pedestrian_crossing_batch.py \
 | 场景 | `near_obstacle_avoid` | 绕过路线附近的障碍物 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_detour` | 双障碍门洞允许机器人通行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
 | 场景 | `narrow_passage_bypass` | 双障碍门洞不满足安全通行条件，路线绕行 | [静态障碍导航场景](docs/navigation-scenarios.md) |
-| 场景 | `stair_up_down` | 逐级踩踏面中心上行、顶部掉头并逆序下行 | [楼梯逐级往返](docs/navigation-scenarios.md#楼梯逐级往返) |
+| 场景 | `stair_up_down` | 上楼、顶部掉头和下楼，短踏面逐级过中心 | [楼梯逐级往返](docs/navigation-scenarios.md#楼梯逐级往返) |
 
 ## 相关文档
 

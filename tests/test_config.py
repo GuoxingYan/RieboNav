@@ -74,6 +74,14 @@ class ConfigTest(unittest.TestCase):
             ("navigation.sample_attempts", lambda c: c["navigation"].pop("sample_attempts")),
             ("navigation_scenarios.weights", lambda c: c["navigation_scenarios"].update(
                 enabled=True, weights={"edge_follow": -1.0})),
+            ("navigation_scenarios.stair_descent_pitch_deg", lambda c: c["navigation_scenarios"].update(
+                enabled=True, stair_descent_pitch_deg=-100.)),
+            ("navigation_scenarios.stair_render_mode", lambda c: c["navigation_scenarios"].update(
+                enabled=True, stair_render_mode="typo")),
+            ("navigation_scenarios.stair_rgb_supersampling", lambda c: c["navigation_scenarios"].update(
+                enabled=True, stair_rgb_supersampling=3)),
+            ("navigation_scenarios.stair_rgb_supersampling", lambda c: c["navigation_scenarios"].update(
+                enabled=True, stair_rgb_supersampling=True)),
             ("generation.in_place_rotation_angles_deg", lambda c: c["generation"].update(
                 in_place_rotation_angles_deg=[10.0])),
             ("motion.model", lambda c: (

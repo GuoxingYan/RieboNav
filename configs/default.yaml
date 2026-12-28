@@ -143,6 +143,10 @@ navigation_scenarios:
   # 楼梯录制专用相机高度和向下俯仰角；普通路线继续使用 motion.camera_height_m。
   stair_camera_height_m: 0.9
   stair_camera_pitch_deg: -15.0
+  # 自动处理已知无贴图楼梯，original 可复现原始 GLB 外观。
+  stair_render_mode: auto
+  # 仅增强楼梯的彩色相机内部采样倍数，显存紧张时设为 1。
+  stair_rgb_supersampling: 2
   # 是否启用静态障碍场景生成及避障规划。
   enabled: false
   # fixed 使用固定类型；weighted_random 按权重抽取场景。

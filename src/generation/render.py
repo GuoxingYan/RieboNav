@@ -1,4 +1,4 @@
-"""单路线渲染、同步帧采集与写出的独立阶段。"""
+"""单路线渲染、楼梯外观选择、同步帧采集与写出的独立阶段。"""
 
 from dataclasses import dataclass
 import json
@@ -14,8 +14,10 @@ from PIL import Image
 from habitat_sim.utils.common import quat_from_angle_axis
 
 from src.navigation.planner import yaw_quaternion, quaternion_xyzw
-from src.simulation.sensors import build_navigation_sensors
+from src.simulation.sensors import (build_navigation_sensors, resolve_navigation_rgb,
+                                    stair_camera_pitches)
 from src.simulation.session import SimulatorSession
+from src.stairs.appearance import prepare_stair_visual
 from src.simulation.obstacles import (add_render_navigation_obstacles,
                                       add_render_obstacle, add_render_stair,
                                       composite_obstacle_rgb)
@@ -84,8 +86,24 @@ def _render_timing_summary(render_times, recording_loop_seconds):
     }
 
 
+def _set_camera_pose(sim, position, yaw, camera_position, pitch, sensor_ids=()):
+    """车体只绕竖轴转动，变俯角时设置相机世界位姿，保证 RGB、深度和标注一致。"""
+    state = hs.AgentState()
+    state.rotation = yaw_quaternion(yaw)
+    rotation = state.rotation * quat_from_angle_axis(pitch, np.array([1., 0., 0.]))
+    if sensor_ids:
+        state.position = np.asarray(position, dtype=np.float64)
+        state.sensor_states = {
+            key: hs.agent.SixDOFPose(camera_position, rotation) for key in sensor_ids}
+        sim.get_agent(0).set_state(state, infer_sensor_states=False)
+    else:
+        state.position = mn.Vector3(*position.tolist())
+        sim.initialize_agent(0, state)
+    return rotation
+
+
 def render_and_record(context: RenderContext):
-    """使用明确上下文完成渲染、视频与 MCAP，以及相机报告。"""
+    """选择本路线的渲染资产，按统一的输出内参写入视频、关键帧、MCAP 和报告。"""
     args = context.args
     config = context.config
     scene_dir = context.scene_dir
@@ -109,6 +127,10 @@ def render_and_record(context: RenderContext):
         simulator_cfg.enable_physics = False; simulator_cfg.load_semantic_mesh = False; simulator_cfg.gpu_device_id = 0
         stair_scenario = context.stair_placement is not None
         scenario_config = config.get("navigation_scenarios", {})
+        visual_path = (prepare_stair_visual(context.stair_placement, scenario_config)
+                       if stair_scenario else None)
+        rgb_scale = (int(scenario_config.get("stair_rgb_supersampling", 2))
+                     if visual_path is not None else 1)
         camera_height = (float(scenario_config.get("stair_camera_height_m",
                                                    config["motion"]["camera_height_m"]))
                          if stair_scenario
@@ -117,10 +139,17 @@ def render_and_record(context: RenderContext):
             "stair_camera_pitch_deg", 0.0))) if stair_scenario else 0.0)
         sensors = build_navigation_sensors(
             config, hs, mn, include_depth=config["output"].get("mcap", False),
-            anchor_height=trajectory_height,
+            anchor_height=trajectory_height, rgb_scale=rgb_scale,
             pitch_rad=camera_pitch,
             camera_height_m=camera_height if stair_scenario else None)
-        agent = hs.agent.AgentConfiguration(); agent.sensor_specifications = sensors
+        pitches = None
+        if stair_scenario and scenario_config.get("stair_descent_pitch_deg") is not None:
+            pitches = stair_camera_pitches(
+                len(frames), motion_diagnostics["motion_events"], config["motion"]["fps"],
+                camera_pitch, math.radians(scenario_config["stair_descent_pitch_deg"]))
+        sensor_ids = tuple(sensor.uuid for sensor in sensors) if pitches is not None else ()
+        agent = hs.agent.AgentConfiguration()
+        agent.sensor_specifications = sensors
         render_times, image_stds, frame_records = [], [], []
         video_path = output_dir / "navigation_rgb.mp4"
         session = SimulatorSession(
@@ -141,7 +170,7 @@ def render_and_record(context: RenderContext):
                 config)
             if context.stair_placement is not None:
                 scenario_render_obstacles.append(add_render_stair(
-                    sim, context.stair_placement))
+                    sim, context.stair_placement, visual_path=visual_path))
             keyframe_indices = {0, len(frames) // 2, len(frames) - 1}
             if context.stair_placement is not None and frames:
                 keyframe_indices.update(int(round((len(frames) - 1) * fraction))
@@ -169,28 +198,26 @@ def render_and_record(context: RenderContext):
                         **mcap_camera_options(camera, config["motion"]["fps"]),
                     }, tags=trajectory_tags) as recorder:
                 for index, (position, yaw, timestamp) in enumerate(frames):
-                    state = hs.AgentState(); state.position = mn.Vector3(*position.tolist()); state.rotation = yaw_quaternion(yaw)
-                    sim.initialize_agent(0, state)
+                    camera_position = position + np.array([0, camera_height - trajectory_height, 0])
+                    pitch = camera_pitch if pitches is None else float(pitches[index])
+                    rotation = _set_camera_pose(sim, position, yaw, camera_position, pitch, sensor_ids)
                     render_start = time.perf_counter()
                     observations = sim.get_sensor_observations()
                     rgb = observations["rgb"][:, :, :3]
-                    rgb = composite_obstacle_rgb(
-                        rgb, obstacle,
-                        position + np.array([0,
-                            camera_height - trajectory_height, 0]),
-                        yaw, camera)
+                    if visual_path is not None:
+                        # 外部模拟器可能只有原始分辨率的传感器。按实际采样记录，不做上采样。
+                        if (index == 0 and context.render_sim is not None
+                                and rgb.shape[:2] == (camera["height"], camera["width"])):
+                            rgb_scale = 1
+                        rgb = resolve_navigation_rgb(rgb, camera, rgb_scale)
+                    rgb = composite_obstacle_rgb(rgb, obstacle, camera_position, yaw, camera)
                     render_times.append(time.perf_counter() - render_start)
                     image_stds.append(float(rgb.std()))
                     if config["output"].get("rgb_keyframes", False) and index in keyframe_indices:
                         Image.fromarray(rgb).save(output_dir / f"rgb_{index:04d}.png")
-                    camera_position = position + np.array([0,
-                        camera_height - trajectory_height, 0])
                     frame_records.append({"frame_index": index, "timestamp_s": float(timestamp),
                                           "position": [float(x) for x in camera_position],
-                                          "xyzw": quaternion_xyzw(
-                                              state.rotation * quat_from_angle_axis(
-                                                  camera_pitch,
-                                                  np.array([1.0, 0.0, 0.0])))})
+                                          "xyzw": quaternion_xyzw(rotation)})
                     depth = None
                     if config["output"].get("mcap", False):
                         depth = np.asarray(observations["depth"], dtype=np.float32)
@@ -212,6 +239,12 @@ def render_and_record(context: RenderContext):
             _remove_render_obstacles(sim, render_obstacle, scenario_render_obstacles)
             session.close()
         _validate_rgb_quality(image_stds)
+        if stair_scenario:
+            report["stair_render"] = {
+                "mode": "lit" if visual_path is not None else "original",
+                "visual_cache_key": visual_path.stem if visual_path is not None else None,
+                "rgb_supersampling": rgb_scale,
+            }
         report.update(rgb_frames=len(render_times), render_mean_seconds=float(np.mean(render_times)),
                       rgb_std_median=float(np.median(image_stds)),
                       camera={"model": "D435 RGB nominal pinhole", "width": camera["width"], "height": camera["height"],

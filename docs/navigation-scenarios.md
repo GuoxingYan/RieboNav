@@ -38,28 +38,40 @@ navigation_scenarios:
 
 ## 楼梯逐级往返
 
-固定场景类型设为 `stair_up_down` 后，生成器会按 seed 从
-`stair_asset_directory` 中可解析的 `stair_*.glb` 抽取一座楼梯。可用
-`stair_asset_id` 固定资产（例如验收配置中的 `stair_000`）；留空时随机选择。
-`parameters.csv` 中的 `height_scale` 用于恢复生成器缩小过的竖直尺寸。GLB
-的踏面法线和逐级位移用于识别输入上轴，最后统一变换到 Habitat Y-up。
+固定场景类型设为 `stair_up_down` 后，生成器按种子从 `stair_asset_directory` 选择可解析的楼梯。`stair_asset_id` 可以指定不含扩展名的文件名。两类输入分别有对应的示例。
 
-楼梯被放到现有 NavMesh 地面后，会把校准后的三角面合并到场景碰撞网格副本，
-再烘焙该布局的 NavMesh。楼梯是网格中的静态可行走面，不以障碍 footprint 参与
-A* 绕行。缓存键包含场景网格、楼梯内容、位姿和完整 NavMesh 参数；同一布局可
-直接加载缓存。位置或资产变化会生成新的布局缓存。这样比预先为每座楼梯离线烘焙
-更合适，因为可行走连通性取决于楼梯在当前场景中的位置和方向。
+- [stairs-glb.yaml](../configs/examples/stairs-glb.yaml) 使用 `data/stairs_glb/` 下的 Y-up 模型。从相连的水平面中提取踏面和转角平台，保留原始比例。固定摆放时用 `stair_placement_anchor.entry_point` 指定地面入口的世界坐标 XYZ，用 `yaw_rad` 指定绕 Y 轴的弧度角。改为随机放置时将 `stair_placement_anchor` 设为 `null`。
+- [stair-up-down.yaml](../configs/examples/stair-up-down.yaml) 使用生成器批量导出的 `stair_000` 等模型。加载器利用生成参数表 `parameters.csv` 和踏面几何校准竖直尺度，最后统一到 Habitat Y-up。
+
+生成器将楼梯入口对齐场景地面，把行走面并入碰撞网格副本，按布局烘焙 NavMesh。无参数薄踏面和悬挑楼梯采用连续斜面作为烘焙代理，渲染时加载同一位姿的实际 GLB。楼梯不参与静态障碍绕行。布局缓存键包含场景碰撞网格、楼梯文件、校准信息、位姿和导航参数。位置或朝向变化后，入口与原场景的连通性需要重新验证。
 
 轨迹从最低踏面前的地面入口开始，进深小于 `stair_tread_center_max_depth_m`
-（默认 0.5 m）时依次经过每级踏面中心和顶层平台；进深达到阈值的楼梯沿 NavMesh
+（默认 0.5 m）时依次经过每级踏面中心和顶层平台。进深达到阈值的楼梯沿 NavMesh
 最短路径前进，不强制采样每级踏面中心。在平台原地转向 180 度，再沿上行路线
-逆序返回地面入口。短踏面的中心点水平坐标严格
-来自 GLB 顶面的面积加权中心；逐帧点沿相邻中心线插值，并按 NavMesh 高度投影，
-不改变楼梯宽度方向中心。烘焙和轨迹两阶段都会检查入口、各级踏面、平台及逐帧
-连通性。报告会记录楼梯资产、恢复尺寸、摆放变换、NavMesh 缓存键、踏面数量和
-路线中心误差。
+逆序返回地面入口。短踏面按 GLB 水平中心确定落点，高度取自对应 NavMesh。梯段上使用连续加减速，精确落点对齐到整数帧。L 形和 U 形平台会尝试在运动中转向，保留平台中心和两侧梯段的必经点。连续弯道不满足可行域或速度约束时，保留中心线并停车转向。报告中的 `stair_centerline_max_error_m` 指上行和下行中每个必经踏面中心到最近轨迹帧的最大水平误差。
 
-可用 `configs/examples/stair-up-down.yaml` 在 zhiyu 上固定选择 `stair_000`。
-运行环境需提供 Habitat-Sim。当前 Habitat-Sim 无 Bullet，因此实现把楼梯三角面
-并入静态碰撞网格副本后烘焙；渲染阶段再把同一世界坐标 OBJ 作为可见对象叠加到
-Gaussian 场景。
+`motion_generation.motion_events` 依次记录 `stair_ascent`、`stair_turnaround` 和 `stair_descent`。首尾帧包含在内，两个相邻事件共享掉头起止帧。录制相机的高度和初始俯仰角分别由 `stair_camera_height_m` 与 `stair_camera_pitch_deg` 控制。
+
+下楼时踏面可能落在视野下方。可在 `navigation_scenarios` 中指定 `stair_descent_pitch_deg`，负值表示向下看。示例在顶部掉头期间从 −15° 平滑调至 −50°，下楼的最后两秒逐渐恢复。短梯的恢复时间最多占下行时长的一半。省略该项或设为 `null` 时保持固定俯角。RGB 和深度使用同一视角，`navigation_poses.json` 按帧记录实际相机姿态。本体路线和踏面采样不受俯仰变化影响。
+
+### 楼梯材质与抗锯齿
+
+[![胡桃木 L 梯同一机位，左侧立板有明暗条纹，右侧显示木纹和柔和阴影](assets/stair-walnut.png)](assets/stair-walnut.mp4)
+
+[查看 4 秒原速对照，左侧旧版有闪烁](assets/stair-walnut.mp4)。两边的本体轨迹、相机位姿和帧率相同。左侧立板与底壳重叠，视角轻微变化时两个表面会交替显示。右侧将渲染副本中的底壳内退 3 mm，保留踏面高度和导航面。
+
+在完整上楼段追踪立板内侧的固定三维点，只比较相邻两帧都可见的点。按 0 至 255 灰度统计绝对差超过 25 的点对，胡桃木 L 梯从 7,446/16,929 降至 0/16,929，红橡木 U 梯从 4,637/15,314 降至 0/15,314。该结果仅覆盖上述立板采样点。
+
+以下配置适用于 [GLB 楼梯示例](../configs/examples/stairs-glb.yaml)，放在现有的 `navigation_scenarios` 下。
+
+```yaml
+navigation_scenarios:
+  stair_render_mode: auto
+  stair_rgb_supersampling: 2
+```
+
+- `auto` 识别 `data/stairs_glb` 六款静态素模所用的踏面和辅材名称。为解决石膏底壳和立板同平面的深度冲突，在独立渲染副本中内退底壳，处理板边并加入[本地纹理](../third_party/stair_materials/README.md)。烘焙遮蔽和随放置朝向旋转的独立灯组只作用于楼梯。带贴图、顶点色、动画或未知材质的模型直接使用原文件。设为 `original` 可跳过全部外观处理。
+- `stair_rgb_supersampling` 可选 1 或 2，仅增强副本启用。设为 2 时，640 × 360 的 RGB 先按 1280 × 720 渲染，再逐帧缩回。输出帧率、相机视野、位姿和深度尺寸不变。内部 RGB 像素数增加到四倍，显存紧张时可选 1。外部传入的模拟器若只提供原分辨率，实际采样倍率为 1。
+- 贴图随项目提供，运行时无需下载。外观缓存位于场景的 `.stair_navmesh_cache/render/`，按源 GLB、所用贴图和处理版本区分，修改外观无需重烘焙 NavMesh。首次使用有一次性开销，纯预检跳过烘焙外观。完成录制后，查看 `validation.json` 中的 `stair_render.mode`、`visual_cache_key` 和 `rgb_supersampling`。重录请选择新输出目录，避免已完成的路线被跳过。
+
+光照模拟常见日光和板材之间的遮挡，未测量场景真实光源。楼梯与周围高斯场景之间没有双向投影，原始高斯采集不足的高位背景仍可能模糊。

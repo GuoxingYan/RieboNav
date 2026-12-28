@@ -11,6 +11,7 @@ import numpy as np
 
 from src.navigation.motion_primitives import motion_smoothness
 from src.navigation.stair_trajectory import build_stair_round_trip
+from src.simulation.sensors import stair_camera_pitches
 from src.stairs.assets import StairAsset
 from src.stairs.scenario import StairPlacement
 
@@ -148,6 +149,21 @@ class StairTrajectoryTest(unittest.TestCase):
                 stats = motion_smoothness(trajectory.frames, self.motion["fps"])
                 self.assertLessEqual(stats["peak_speed_mps"], 0.5 + 1e-8)
                 self.assertLessEqual(stats["peak_angular_acceleration_radps2"], 2.4 + 1e-8)
+
+    def test_descent_camera_follows_turnaround_and_eases_back_at_exit(self):
+        """按掉头实际帧号压低视线，抬头时不能跳变，且不影响上行段或排程前缀。"""
+        events = [{"type": "stair_turnaround", "start_frame": 95, "end_frame": 133}]
+        begin, target = np.radians([-15., -50.])
+        angle = stair_camera_pitches(230, events, 10., begin, target)
+        np.testing.assert_allclose(angle[:96], begin)
+        np.testing.assert_allclose(angle[133:210], target)
+        self.assertTrue(np.all(np.diff(angle[95:134]) <= 0.))
+        self.assertTrue(np.all(np.diff(angle[209:]) >= 0.))
+        self.assertAlmostEqual(angle[-1], begin)
+        self.assertLess(np.max(abs(np.diff(angle))) * 10., 0.6)
+        self.assertLess(np.max(abs(np.diff(angle, n=2))) * 100., 1.)
+        with self.assertRaisesRegex(ValueError, "掉头"):
+            stair_camera_pitches(230, [], 10., begin, target)
 
     def test_wide_treads_follow_navmesh_without_forcing_tread_centers(self):
         """进深达到阈值时使用 NavMesh 路径，路线节点不逐级锁定踏面中心。"""

@@ -49,7 +49,7 @@ def _check(condition, field, requirement):
 
 
 def load_config(path):
-    """读取 YAML 并验证路径和运动约束等运行配置。"""
+    """读取 YAML 并验证路径、运动约束和楼梯录制参数等运行配置。"""
     with path.open(encoding="utf-8") as stream:
         config = _mapping(yaml.safe_load(stream), "配置")
     motion = _mapping(_value(config, "motion", "配置"), "motion")
@@ -87,6 +87,15 @@ def load_config(path):
 
     scenarios = _mapping(config.get("navigation_scenarios", {}), "navigation_scenarios")
     if scenarios.get("enabled", False):
+        _check(scenarios.get("stair_render_mode", "auto") in ("auto", "original"),
+               "navigation_scenarios.stair_render_mode", "必须为 auto 或 original")
+        scale = scenarios.get("stair_rgb_supersampling", 2)
+        _check(type(scale) is int and scale in (1, 2),
+               "navigation_scenarios.stair_rgb_supersampling", "必须为整数 1 或 2")
+        if scenarios.get("stair_descent_pitch_deg") is not None:
+            pitch = _number(scenarios, "stair_descent_pitch_deg", "navigation_scenarios")
+            _check(-90 <= pitch <= 90, "navigation_scenarios.stair_descent_pitch_deg",
+                   "必须在 -90 至 90 度之间")
         mode = scenarios.get("mode", "weighted_random")
         _check(mode in ("fixed", "weighted_random"), "navigation_scenarios.mode", "不受支持")
         if mode == "fixed":

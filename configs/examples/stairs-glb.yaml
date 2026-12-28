@@ -1,0 +1,168 @@
+# 中文文件说明：使用 data/stairs_glb 通用楼梯资产生成上行、掉头和下行示例。
+scene:
+  directory: data/zhiyu
+  bake_navmesh: false
+navmesh:
+  cell_size_m: 0.05
+  cell_height_m: 0.025
+  # 仅供楼梯中心线采样，生产机器人需按实际外形重新烘焙和验收。
+  agent_width_m: 0.1
+  obstacle_clearance_m: 0.0
+  agent_height_m: 0.45
+  max_climb_m: 0.28
+  max_slope_deg: 50.0
+  edge_max_error_m: 0.0
+navigation:
+  seed: 1700
+  use_camera_trajectory_prior: false
+  camera_trajectory_file: null
+  camera_trajectory_buffer_m: 0.0
+  camera_anchor_snap_distance_m: 0.25
+  camera_anchor_height_m: 0.45
+  prefer_camera_trajectory_endpoints: true
+  use_camera_trajectory_density_filter: true
+  camera_trajectory_density_min_points: 20
+  camera_trajectory_density_min_points_per_100m2: 0.5
+  min_route_length_m: 0.0
+  max_route_length_m: 100.0
+  sample_attempts: 150
+  island_index: null
+  min_island_area_m2: 1.0
+  start: null
+  goal: null
+motion:
+  generation_profile: legacy
+  model: differential_drive
+  minimum_turn_radius_m: 0.3
+  max_lateral_acceleration_mps2: 1.0
+  curve_sample_spacing_m: 0.05
+  smooth_navmesh_corners: false
+  min_generated_route_length_m: 50.0
+  max_generated_route_length_m: 100.0
+  linear_speed_mps: 0.5
+  angular_speed_radps: 1.0
+  max_angular_acceleration_radps2: 2.4
+  max_acceleration_mps2: 1.0
+  max_deceleration_mps2: 1.5
+  fps: 10
+  camera_height_m: 1.5
+  actions:
+    curve_radius_m: 0.3
+    s_curve_angle_deg: 55.0
+    tangent_curve_angle_deg: 70.0
+    dead_end_min_length_m: 8.0
+    dead_end_max_length_m: 20.0
+    dead_end_probe_spacing_m: 0.5
+    capture_goal_attempts: 8
+    dead_end_pause_s: 0.5
+    tangent_connector_probability: 1.0
+    route_extension_attempts: 40
+avoidance:
+  enabled: false
+  placement_fraction: 0.5
+  obstacle_radius_m: 0.35
+  obstacle_height_m: 1.0
+  trigger_distance_m: 2.0
+  safety_margin_m: 0.25
+  grid_resolution_m: 0.15
+  corridor_width_m: 4.0
+  max_search_cells: 250000
+  force: false
+navigation_scenarios:
+  # 识别素模的材料，生成独立光照和贴图缓存，深度图与输出视频保持配置尺寸。
+  stair_render_mode: auto
+  stair_rgb_supersampling: 2
+  stair_camera_height_m: 0.9
+  stair_camera_pitch_deg: -15.0
+  # 在顶部掉头时平滑俯视下行踏面，到梯脚恢复原俯角。删除此项可使用固定俯角。
+  stair_descent_pitch_deg: -50.0
+  enabled: true
+  mode: fixed
+  fixed_type: stair_up_down
+  weights:
+    stair_up_down: 1.0
+  asset_directory: data/CloudRoboNavigationObstacles
+  asset_format: obj
+  asset_units_to_meters: 1.0
+  asset_path: null
+  stair_asset_directory: data/stairs_glb
+  stair_parameters_csv: null
+  stair_asset_id: stair-exterior-concrete-pt
+  # 智寓采集轨迹附近的混凝土直梯。随机摆放或更换场景、资产时将此项设为 null。
+  stair_placement_anchor:
+    entry_point: [-31.39668846130371, 26.084123611450195, 41.369014739990234]
+    yaw_rad: 2.5426834176148017
+  stair_tread_center_max_depth_m: 0.5
+  stair_placement_attempts: 8
+  placement_fraction: 0.55
+  goal_obstacle_fraction: 0.85
+  near_obstacle_fraction: 0.45
+  near_obstacle_lateral_offset_m: 0.8
+  placement_jitter_m: 0.1
+  placement_attempts: 6
+  proxy_radius_m: 0.35
+  proxy_height_m: 1.0
+  passage_classification: random
+  passage_schedule:
+  - passable
+  - bypass
+  trigger_distance_m: 2.0
+  safety_margin_m: 0.25
+  trajectory_smoothing_margin_m: 0.0
+  grid_resolution_m: 0.15
+  corridor_width_m: 4.0
+  max_search_cells: 250000
+  edge_distance_m: 0.6
+  edge_sample_spacing_m: 0.2
+  detour_approach_m: 0.75
+  max_clearance_replans: 5
+camera:
+  width: 640
+  height: 360
+  hfov_deg: 69.0
+  near_m: 0.05
+  far_m: 2000.0
+output:
+  video: true
+  poses_json: true
+  trajectory_topdown: true
+  mesh_navmesh_overlay: false
+  gaussian_navmesh_overlay: false
+  camera_trajectory_density_comparison: false
+  rgb_keyframes: true
+  depth_keyframes: false
+  topdown_max_points: null
+  mcap: false
+generation:
+  preflight_before_render: true
+  trajectory_count: 50
+  composition_mode: mixed
+  composite_fraction: 0.7
+  in_place_rotation_angles_deg: []
+  action_attempts_per_scale: 20
+visualization:
+  image_width_px: 3600
+  image_height_px: 3000
+  dpi: 220
+  topdown_pixel_size_m: 0.06
+  topdown_smoothing_px: 1
+  navmesh_alpha: 0.32
+  navmesh_color: '#2b9d57'
+  mesh_overlay_alpha: 0.28
+  gaussian_overlay_alpha: 0.42
+  gaussian_topdown_height_m: 80.0
+  trajectory_color: '#d62728'
+  trajectory_linewidth: 1.7
+  detail_regions_xz:
+  - - -58
+    - -25
+    - -15
+    - 20
+  - - 82
+    - 120
+    - -15
+    - 35
+  - - -60
+    - 0
+    - -145
+    - -100

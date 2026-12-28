@@ -1,12 +1,39 @@
-"""构造导航 RGB、Depth 和局部高斯俯视传感器规格。"""
+"""构造导航 RGB、深度和局部高斯俯视传感器，处理楼梯相机俯仰与抗锯齿。"""
 
 import numpy as np
+from PIL import Image
+
+
+def resolve_navigation_rgb(rgb, camera, scale):
+    """在同一帧内把超采样颜色还原到记录分辨率，不对相邻时间帧混合。"""
+    width, height = int(camera["width"]), int(camera["height"])
+    if rgb.shape != (height * scale, width * scale, 3):
+        raise ValueError(f"RGB 传感器分辨率与采样倍率不符：{rgb.shape}，倍率 {scale}")
+    if scale == 1:
+        return rgb
+    return np.asarray(Image.fromarray(rgb).resize((width, height), Image.Resampling.LANCZOS))
+
+
+def stair_camera_pitches(frame_count, events, fps, ascent_rad, descent_rad):
+    """在顶部掉头期间平滑俯视下行踏面，抵达梯脚前恢复原俯角。"""
+    turn = next((e for e in events if e["type"] == "stair_turnaround"), None)
+    if turn is None or not 0 <= turn["start_frame"] < turn["end_frame"] < frame_count - 1:
+        raise ValueError("楼梯俯仰过渡需要有效的顶部掉头帧区间")
+    start, end = turn["start_frame"], turn["end_frame"]
+    ticks = np.arange(frame_count, dtype=np.float64)
+    # 抬头最多用两秒，短梯也应在下降的大部分时间内看见踏面。
+    release = min(2.0 * fps, 0.5 * (frame_count - 1 - end))
+    t = np.clip(np.minimum((ticks - start) / (end - start),
+                           (frame_count - 1 - ticks) / release), 0., 1.)
+    # 五次插值保证两段过渡的首尾角速度和角加速度为零。
+    weight = t ** 3 * (10. - 15. * t + 6. * t ** 2)
+    return ascent_rad + (descent_rad - ascent_rad) * weight
 
 
 def build_navigation_sensors(config, habitat_api, vector_api, *, include_depth,
                              anchor_height, include_topdown=False, scene_dir=None,
-                             pitch_rad=0.0, camera_height_m=None):
-    """根据同一份相机配置生成传感器，并仅在请求俯视时读取 NavMesh。"""
+                             pitch_rad=0.0, camera_height_m=None, rgb_scale=1):
+    """仅提高 RGB 内部采样分辨率，深度及俯视相机沿用配置尺寸。"""
     camera = config['camera']
     sensors = []
     for uuid, sensor_type in [('rgb', habitat_api.SensorType.COLOR),
@@ -14,7 +41,8 @@ def build_navigation_sensors(config, habitat_api, vector_api, *, include_depth,
         sensor = habitat_api.CameraSensorSpec()
         sensor.uuid = uuid
         sensor.sensor_type = sensor_type
-        sensor.resolution = [camera['height'], camera['width']]
+        scale = rgb_scale if uuid == 'rgb' else 1
+        sensor.resolution = [camera['height'] * scale, camera['width'] * scale]
         sensor.hfov = camera['hfov_deg']
         height = (float(camera_height_m) if camera_height_m is not None
                   else float(config['motion']['camera_height_m']))
