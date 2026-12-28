@@ -40,8 +40,27 @@ mesh 和 Gaussian 使用同一源坐标包围盒；mesh 三角形仅在三个顶
 - 起点和终点默认从 `cameras.json` 轨迹位置吸附到可行走面后选取；规划路径可要求保持在采集轨迹缓冲区内。
 - 可按 NavMesh 连通岛上的采集轨迹密度过滤稀疏区域。该过滤仅影响候选区域，不会修改 NavMesh 文件。
 - `motion.generation_profile: rich` 会在 Habitat PathFinder/NavMesh 上组合弧线掉头、S 型转向、弧线切向运动和盲端倒车等动作，并按批次种子确定动作组合。
-- 正向运动段连接默认以 `motion.actions.tangent_connector_probability: 0.35` 的概率尝试切向连接。只有候选曲线同时通过 NavMesh 连通性、采集轨迹缓冲和最小转弯半径检查时才采用，并与相邻正向段合并做一次速度规划；失败时回退到普通平滑连接及必要的差速原地转向。此行为用于增加连续曲线运动样本，不保证每个拐角都切向连续。
-- 速度、角速度、加减速度及横向加速度受 YAML 配置限制。`motion.generation_profile: legacy` 可切换回旧运动生成方式；差速模型不代表真实控制器，也不包含 SLAM 或视觉策略。
+- `motion.actions.tangent_connector_probability` 默认是 `1.0`。正向段优先尝试切向衔接，连同相邻动作统一规划速度。候选需通过可行域、转弯半径和采集范围检查。没有可行曲线时，差速底盘可在接缝制动后原地转向。倒车点、楼梯顶部和排程转向保留必要的换向动作。
+- 组合动作的候选路线若需要停车转向，会在 `generation.action_attempts_per_scale` 允许的剩余次数内寻找能连续通过的路线。找到后立即停止搜索。窄小区域可能耗时更长，达到上限后按停转时长和启停次数选择可行路线。
+- `motion.generation_profile: legacy` 沿最短路行走。默认尝试平滑折角，差速模式配合 `motion.smooth_navmesh_corners: false` 可逐段停车转向。阿克曼底盘不支持原地转向。
+- `motion.max_angular_acceleration_radps2` 默认是 2.4 rad/s²。生成器按曲率和曲率变化在入弯前减速，直道允许恢复巡航。位置和朝向共用同一个距离进度，按输出帧率检查线速度、角速度、加减速度和横向加速度。
+- 普通路线用 0.7 秒半窗平滑累计里程，逐级过中心的楼梯用 0.5 秒半窗，短段会自动缩短。平滑后沿原曲线重新采样，避免独立处理 XYZ 坐标造成切角。已有配置中显式设置的切向连接概率仍然生效。
+
+### 检查转向与动作衔接
+
+[![同一条智寓路线在第 8.6 秒的转向对照，左侧停车，右侧仍在前进](assets/navigation-turn.png)](assets/navigation-turn.mp4)
+
+[查看首个弯道的 6 秒原速对照](assets/navigation-turn.mp4)。两边使用相同的原始路径点、相机与帧率。片段截取全程的 5.8 至 11.8 秒，左侧先后三次停下转向，右侧减速后连续通过。图中第 8.6 秒，优化前线速度为 0，优化后仍有 0.41 m/s。
+
+画面顶部计数针对整条路线。这个智寓样例的原地转向从 13 次降至 0 次，用时从 86.7 秒缩短至 78.8 秒，峰值角加速度从 11.335 降至 2.306 rad/s²。窄处空间不足、必须换向或需要顶部掉头时仍会保留必要的停车动作。
+
+查看 `validation.json` 或 `preflight.json` 中的 `motion_generation.smoothness`。其中 `in_place_turn_count` 和 `in_place_turn_duration_s` 给出原地转向次数和累计秒数，包含楼梯顶部等有意安排的掉头。其余字段记录最终输出帧的速度与加速度峰值、速率冲击度和角冲击度均方根，首尾按静止计。速率采用三维位移长度除以帧间时间，偏航角先展开再差分。比较冲击度时应保持帧率一致。
+
+`motion_events` 中的 `start_frame` 与 `end_frame` 从 0 开始，包含两个端点。前后动作可以共享一帧。绕障重规划后仅保留位置、方向仍匹配的动作，倒车区间按实际执行帧更新。语言导航标注可以用这些帧号对齐 `navigation_poses.json` 和 RGB，结合实际可见地标补充指令。连接段可能没有事件，不能把所有帧都当作模板动作。
+
+做语言导航标注时，先用 `frame_index` 对齐视频与相机，再用 `timestamp_s` 计算时间区间。相机的世界坐标和 `xyzw` 四元数包含实际高度与俯仰，`trajectory.npy` 则给出本体中心。下楼俯视和倒车时，视线方向与行进方向可能不同。检查“左侧”“面前”等方位词时应以对应帧的相机为准。
+
+几何衔接参考了 [Nav2 路径约束与换向点处理](https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/smoother_plugins/constrained_smoother/configuring_constrained_smoother/) 和 [WPILib 样条轨迹生成](https://docs.wpilib.org/en/stable/docs/software/advanced-controls/trajectories/trajectory-generation.html)。速度规划借鉴了 [WPILib 沿弧长前后传播速度上界的实现](https://github.com/wpilibsuite/allwpilib/blob/v2025.3.2/wpimath/src/main/java/edu/wpi/first/math/trajectory/TrajectoryParameterizer.java) 和 [Nav2 速度平滑](https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/core_servers/configuring_velocity_smoother/)。本项目使用 NumPy、SciPy 和 Habitat NavMesh 做离线规划及检查，无需运行 ROS。
 
 丰富运动参数在 `configs/*.yaml`，并带中文注释。常用项包括 `motion.minimum_turn_radius_m`、`motion.max_lateral_acceleration_mps2`、`motion.actions.curve_radius_m`、`motion.actions.tangent_connector_probability`、动作组合模式及重采样次数，以及 NavMesh 和采集轨迹缓冲设置。
 

@@ -6,13 +6,16 @@ from unittest.mock import patch
 import numpy as np
 
 from src.navigation.motion_primitives import (ACTION_TYPES, assign_batch_actions,
+                                   motion_smoothness, remap_motion_events,
                                    rich_action_fallbacks,
                                    classify_trajectory_tags, generate_curve_action,
                                    smooth_clothoid_polyline, time_parameterize_path)
 from src.navigation.planner import (_build_operation_frames, _maximum_discrete_curvature,
                           _connect_segments, _merge_forward_operations,
                           _path_endpoint_tangent, _path_length, rich_action_scales,
-                          _try_tangent_connector)
+                          _sample_action_segment, _try_tangent_connector, build_motion, build_rich_motion,
+                          prepend_scheduled_in_place_rotation, smooth_obstacle_detour,
+                          _polyline_clear_of_obstacles, _smooth_navmesh_connector)
 
 
 class MotionPrimitivesTest(unittest.TestCase):
@@ -39,6 +42,74 @@ class MotionPrimitivesTest(unittest.TestCase):
                                      "actions": {"curve_radius_m": 1.2}})
         self.assertTrue(all(1.2 * scale >= 0.4 for scale in scales))
         self.assertAlmostEqual(scales[-1], 1.0 / 3.0)
+
+    def test_junction_search_uses_configured_attempts_until_a_rolling_turn(self):
+        """同一尺度前三条都需停车时继续尝试，找到连续候选即停止，不能超出配置预算。"""
+        finder = self.OpenNavMesh()
+        finder.num_islands = 1
+        path = np.array([[0., 0., 0.], [0., 0., -1.]])
+        config = {
+            "navigation": {"seed": 17, "min_island_area_m2": 1.},
+            "motion": {"min_generated_route_length_m": 0.5, "max_generated_route_length_m": 2.,
+                       "linear_speed_mps": 1., "angular_speed_radps": 1.2, "fps": 10,
+                       "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5,
+                       "actions": {"curve_radius_m": 0.4}, "minimum_turn_radius_m": 0.3},
+            "generation": {"composition_mode": "single"},
+        }
+        direct = time_parameterize_path(path, config)
+        stopped = [(path[0], -0.01, 0.)] + [(p, yaw, t + 0.1) for p, yaw, t in direct]
+        candidates = [(path, stopped, [])] * 3 + [(path, direct, [])]
+        for budget, attempts, stops in ((2, 2, 1), (5, 4, 0)):
+            config["generation"]["action_attempts_per_scale"] = budget
+            with self.subTest(budget=budget), \
+                    patch.object(finder, "island_area", create=True, return_value=10.), \
+                    patch("src.navigation.planner._sample_action_segment",
+                          return_value=[{"points": path, "reverse": False}]), \
+                    patch("src.navigation.planner._build_operation_frames", side_effect=candidates):
+                _, _, frames, diagnostics = build_rich_motion(finder, config)
+                self.assertEqual(diagnostics["attempts"], attempts)
+                self.assertEqual(motion_smoothness(frames, 10)["in_place_turn_count"], stops)
+
+    def test_curve_cannot_collapse_onto_navmesh_boundary(self):
+        """模拟曲线靠墙时中间点被吸到边缘，不能把压扁的折线当成可行弧线。"""
+        finder = self.OpenNavMesh()
+        cfg = {"motion": {"actions": {"curve_radius_m": 0.4}}, "navigation": {}}
+        curve = np.array([[0., 0., 0.], [0.05, 0., 0.], [0.10, 0., 0.]])
+
+        def project(point):
+            """让三个点中的中点偏离原模板 8 cm。"""
+            return point + [0., 0., 0.08] if np.isclose(point[0], 0.05) else point
+
+        with patch("src.navigation.planner.generate_curve_action", return_value=curve), \
+                patch.object(finder, "snap_point", side_effect=project), \
+                patch.object(finder, "get_random_navigable_point", create=True,
+                             return_value=np.zeros(3)):
+            with self.assertRaisesRegex(RuntimeError, "NavMesh"):
+                _sample_action_segment(finder, "s_curve", np.random.default_rng(4), 0,
+                                       1., None, cfg)
+
+    def test_near_boundary_reorients_whole_curve_without_bending_it(self):
+        """小角度旋转能避让墙面时，保留采集起点、曲线长度及原始转弯半径。"""
+        finder = self.OpenNavMesh()
+        cfg = {"motion": {"actions": {"curve_radius_m": 0.4}}, "navigation": {}}
+        arc = generate_curve_action(np.zeros(3), 0., "tangent_curve", 0.4, math.radians(70))
+        wall = arc[:, 0].max() - 0.02
+
+        def project(point):
+            """模拟正 X 一侧墙壁对 NavMesh 猜测点的水平截断。"""
+            return np.array([min(point[0], wall), point[1], point[2]])
+
+        with patch.object(finder, "snap_point", side_effect=project), \
+                patch.object(finder, "get_random_navigable_point", create=True,
+                             return_value=np.zeros(3)), \
+                patch("numpy.random.uniform", return_value=0.):
+            segment, = _sample_action_segment(finder, "tangent_curve", np.random, 0,
+                                              1., None, cfg)
+        candidate = segment["points"]
+        np.testing.assert_allclose(candidate[0], arc[0])
+        self.assertLessEqual(candidate[:, 0].max(), wall + 1e-6)
+        self.assertAlmostEqual(_path_length(candidate), _path_length(arc), places=5)
+        self.assertLessEqual(_maximum_discrete_curvature(candidate), 1 / 0.4 + 0.01)
 
     def test_rich_action_fallbacks_keep_curved_motion_and_remove_dead_end(self):
         """场景缺少盲端时，fallback 保留原定曲线动作并尝试可行 rich 曲线。"""
@@ -234,6 +305,137 @@ class MotionPrimitivesTest(unittest.TestCase):
             np.asarray([frame[0] for frame in frames]), axis=0), axis=1) / 0.1
         self.assertLessEqual(float(np.abs(np.diff(yaws)).max() / 0.1), 1.2 + 1e-8)
         self.assertLessEqual(float(speeds.max()), 3.0 + 1e-8)
+
+    def test_curve_speed_is_local_and_limits_include_start_and_stop(self):
+        """短弯限速不拖慢远处直道，不同帧率下实际速度和加减速均受限。"""
+        line = [[0., 0., 0.], [16., 0., 0.], [16., 0., -4.]]
+        path = smooth_clothoid_polyline(line, 0.45, 0.02)
+        for fps in (10, 30):
+            with self.subTest(fps=fps):
+                config = {"motion": {
+                    "linear_speed_mps": 1.5, "angular_speed_radps": 1.2, "fps": fps,
+                    "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5,
+                    "max_angular_acceleration_radps2": 1.8}}
+                frames = time_parameterize_path(path, config)
+                stats = motion_smoothness(frames, fps)
+                self.assertGreater(stats["peak_speed_mps"], 1.45)
+                self.assertLessEqual(stats["peak_speed_mps"], 1.5 + 1e-7)
+                self.assertLessEqual(stats["peak_acceleration_mps2"], 1. + 1e-7)
+                self.assertLessEqual(stats["peak_deceleration_mps2"], 1.5 + 1e-7)
+                self.assertLessEqual(stats["peak_angular_speed_radps"], 1.2 + 1e-7)
+                self.assertLessEqual(stats["peak_angular_acceleration_radps2"], 1.8 + 1e-7)
+                np.testing.assert_allclose(np.diff([f[2] for f in frames]), 1. / fps)
+                np.testing.assert_allclose([frames[0][0], frames[-1][0]], path[[0, -1]])
+
+    def test_cruise_softens_start_and_braking_without_slowing_the_whole_route(self):
+        """用不同帧率实测起步和制动的冲击，直路仍应达到巡航速度。"""
+        for fps in (10, 30):
+            with self.subTest(fps=fps):
+                config = {"motion": {
+                    "linear_speed_mps": 1., "angular_speed_radps": 1.2, "fps": fps,
+                    "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5}}
+                frames = time_parameterize_path([[0., 0., 0.], [0., 0., -12.]], config)
+                positions = np.array([frame[0] for frame in frames])
+                speed = np.linalg.norm(np.diff(positions, axis=0), axis=1) * fps
+                jerk = np.diff(np.r_[0., speed, 0.], n=2) * fps**2
+                self.assertLess(np.max(np.abs(jerk)), 2.1)
+                self.assertGreater(np.max(speed), 0.99)
+                self.assertLess(frames[-1][2], 15.)
+
+    def test_half_turn_and_subcentimeter_motion_share_one_frame_clock(self):
+        """半圈排程后角度不跳变，短于采样间隔的位移仍能精确到达终点。"""
+        config = {"motion": {
+            "linear_speed_mps": 1., "angular_speed_radps": 1.2, "fps": 10,
+            "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5},
+            "generation": {"in_place_rotation_angles_deg": [180.]}}
+        frames = time_parameterize_path([[0, 0, 0], [0, 0, -0.003]], config)
+        result = prepend_scheduled_in_place_rotation(frames, config)
+        np.testing.assert_allclose(result[-1][0], [0, 0, -0.003])
+        np.testing.assert_allclose(np.diff([f[2] for f in result]), 0.1)
+        self.assertLessEqual(abs(np.diff([f[1] for f in result])).max(), 0.12 + 1e-8)
+        self.assertAlmostEqual(abs(result[0][1] - result[-1][1]), math.pi)
+
+    def test_replanned_return_keeps_one_pause_and_drives_backward(self):
+        """绕障曲线逆序返回时只在尽头停留一次，事件要覆盖真实倒车区间。"""
+        outbound = smooth_clothoid_polyline([[0, 0, 0], [4, 0, 0], [4, 0, -4]], 0.8, 0.04)
+        points = np.vstack((outbound, outbound[-2::-1]))
+        config = {"motion": {
+            "linear_speed_mps": 1., "angular_speed_radps": 1.2, "fps": 10,
+            "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5,
+            "actions": {"dead_end_pause_s": 0.5}}}
+        events = []
+        frames = build_motion(self.OpenNavMesh(), points, config,
+                              reverse_span=(len(outbound) - 1, len(points) - 1),
+                              reverse_events=events)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["type"], "dead_end_reverse")
+        self.assertEqual(events[0]["end_frame"], len(frames) - 1)
+        start = events[0]["start_frame"]
+        xz = np.asarray([f[0] for f in frames])[:, [0, 2]]
+        yaw = np.asarray([f[1] for f in frames])
+        v = np.diff(xz, axis=0)
+        axis = -np.column_stack((np.sin(yaw[:-1]), np.cos(yaw[:-1])))
+        signed = (v * axis).sum(axis=1)
+        self.assertTrue((signed[:start - 5] > 0.).all())
+        np.testing.assert_allclose(signed[start - 5:start], 0.)
+        self.assertTrue((signed[start:] < 0.).all())
+        np.testing.assert_allclose(xz[0], xz[-1])
+
+    def test_detour_borrows_straight_distance_for_both_junctions(self):
+        """原路的 5 cm 采样不能限制圆角长度，弯道仍须保持障碍净距。"""
+        x = np.linspace(-6., 6., 241)
+        line = np.column_stack((x, x * 0, x * 0))
+        detour = np.vstack((line[:61], [-0.6, 0., 1.6], [0.6, 0., 1.6], line[-61:]))
+        cfg = {"navigation": {}, "motion": {
+            "generation_profile": "rich", "linear_speed_mps": 1., "fps": 10,
+            "angular_speed_radps": 1.2, "minimum_turn_radius_m": 0.3,
+            "max_acceleration_mps2": 1., "max_deceleration_mps2": 1.5}}
+        wall = [[0., 0., 0., 1.3]]
+        finder = self.OpenNavMesh()
+        smooth = smooth_obstacle_detour(finder, line, detour, wall, cfg)
+        frames = build_motion(finder, smooth, cfg)
+        self.assertEqual(motion_smoothness(frames, 10)["in_place_turn_count"], 0)
+        self.assertTrue(_polyline_clear_of_obstacles([frame[0] for frame in frames], wall))
+        np.testing.assert_allclose(smooth[[0, -1]], line[[0, -1]])
+
+    def test_adjacent_corners_share_the_short_middle_segment(self):
+        """前一个大圆角不能挤掉第二个可行圆角，短公共段应分配给两处转向。"""
+        points = np.array([[0., 0., 0.], [3., 0., 0.], [3., 0., 2.1], [6., 0., 2.1]])
+        cfg = {"navigation": {}, "motion": {
+            "linear_speed_mps": 1., "minimum_turn_radius_m": 0.3,
+            "curve_sample_spacing_m": 0.05}}
+        smooth = _smooth_navmesh_connector(self.OpenNavMesh(), points, cfg, simplify=False)
+        segments = np.diff(smooth[:, [0, 2]], axis=0)
+        course = np.unwrap(np.arctan2(segments[:, 1], segments[:, 0]))
+        self.assertLess(abs(np.diff(course)).max(), math.radians(12.))
+        self.assertLess(_maximum_discrete_curvature(smooth), 1 / 0.3 + 0.05)
+        np.testing.assert_allclose(smooth[[0, -1]], points[[0, -1]])
+
+    def test_tight_junction_shortens_only_curvature_ramps(self):
+        """27.5 cm 的短接缝可缩短缓和段，仍要保留设定半径、端点和转向连续性。"""
+        points = np.array([[0., 0., 0.], [1., 0., 0.], [1.27, 0., .05], [2.3, 0., 1.8]])
+        cfg = {"navigation": {}, "motion": {
+            "linear_speed_mps": 1., "minimum_turn_radius_m": 0.3,
+            "curve_sample_spacing_m": 0.05}}
+        smooth = _smooth_navmesh_connector(self.OpenNavMesh(), points, cfg, simplify=False)
+        legs = np.diff(smooth[:, [0, 2]], axis=0)
+        course = np.unwrap(np.arctan2(legs[:, 1], legs[:, 0]))
+        self.assertLess(abs(np.diff(course)).max(), math.radians(12.))
+        self.assertLess(_maximum_discrete_curvature(smooth), 1 / 0.3 + 0.05)
+        np.testing.assert_allclose(smooth[[0, -1]], points[[0, -1]])
+
+    def test_event_remap_checks_both_geometry_and_heading(self):
+        """绕行多出的帧应平移尾段标签，改写的中段和相反朝向都不能复用标签。"""
+        original = [(np.array([float(i), 0., 0.]), -math.pi / 2, i) for i in range(7)]
+        events = [{"type": "tangent_curve", "start_frame": i, "end_frame": i + 2}
+                  for i in (0, 2, 4)]
+        detour = original[:3] + [(np.array([float(i), 0., 1.]), -math.pi / 2, i + 1)
+                                 for i in range(2, 5)] + original[4:]
+        updated = remap_motion_events(original, detour, events)
+        self.assertEqual([(e["start_frame"], e["end_frame"]) for e in updated],
+                         [(0, 2), (6, 8)])
+        reversed_yaw = [(p, yaw + math.pi, t) for p, yaw, t in original]
+        self.assertEqual(remap_motion_events(original, reversed_yaw, events), [])
 
     def test_trajectory_tags_follow_existing_angle_thresholds(self):
         """验证轨迹级弧线标签按事件累计转向角阈值归类。"""

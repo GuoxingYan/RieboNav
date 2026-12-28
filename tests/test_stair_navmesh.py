@@ -11,7 +11,8 @@ import numpy as np
 
 from src.simulation.navmesh import build_navmesh_settings
 from src.stairs.assets import StairAsset
-from src.stairs.scenario import stair_navmesh_cache_key
+from src.stairs.scenario import (stair_navmesh_cache_key,
+                                 _stair_translation_height)
 from src.stairs.scenario import _append_triangles_to_collision_ply
 from src.simulation.obstacles import add_render_stair
 from plyfile import PlyData, PlyElement
@@ -80,6 +81,10 @@ class StairNavmeshTest(unittest.TestCase):
         self.assertEqual(len(baseline), 64)
         self.assertEqual(len({baseline, moved, changed_settings,
                               changed_calibration, changed_asset}), 5)
+
+    def test_stair_bottom_is_aligned_with_ground_height(self):
+        """楼梯资产底部有本地抬高时，平移应扣除该高度。"""
+        self.assertAlmostEqual(_stair_translation_height(10.0, 0.184), 9.816)
 
     def test_static_stair_is_included_without_changing_base_navmesh_defaults(self):
         """只有楼梯布局烘焙将静态对象纳入 NavMesh。"""

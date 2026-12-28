@@ -21,7 +21,7 @@ PYTHONPATH=. /data/anaconda3/envs/cloudrobo-habitat-gs/bin/python \
   --tangent-probability 1.0
 ```
 
-脚本使用导航 seed `17`、单动作 composition 和 batch seed `1701`。切向连接概率默认 `1.0` 仅为预览参数；生产配置保持自身概率。生成阶段检查配置长度范围、全部帧 NavMesh 可行性、采集轨迹缓冲、线/角速度上限和终点误差；检查失败会抛出异常，不产生通过报告。
+脚本使用导航种子 `17`、单动作模式和批次种子 `1701`。预览与 `configs/default.yaml` 的切向连接概率均默认为 `1.0`，其他配置按各自的显式参数执行。生成阶段检查配置长度范围、全部帧 NavMesh 可行性、采集轨迹缓冲、线速度和角速度上限以及终点误差。检查失败会抛出异常，不产生通过报告。
 
 ## RGB 渲染
 

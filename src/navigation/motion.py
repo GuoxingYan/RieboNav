@@ -4,15 +4,30 @@ import math
 import numpy as np
 
 
-def yaw_steps(start_yaw, target_yaw, max_angular_speed, dt):
-    """生成绕 Y 轴的原地转向帧，保证相邻 yaw 变化不超角速度上限。"""
-    if max_angular_speed <= 0 or dt <= 0:
-        raise ValueError("角速度和时间步长都必须为正数")
+DEFAULT_ANGULAR_ACCELERATION = 2.4
+
+
+def yaw_steps(start_yaw, target_yaw, max_angular_speed, dt,
+              max_angular_acceleration=DEFAULT_ANGULAR_ACCELERATION):
+    """沿最短角转向，用半余弦速度过渡使起止角速度、角加速度均为零。"""
+    if min(max_angular_speed, dt, max_angular_acceleration) <= 0:
+        raise ValueError("角速度、角加速度和时间步长都必须为正数")
     angle = (target_yaw - start_yaw + math.pi) % (2 * math.pi) - math.pi
-    count = int(math.ceil(abs(angle) / (max_angular_speed * dt)))
-    if count == 0:
+    if abs(angle) < 1e-10:
         return []
-    return [start_yaw + angle * index / count for index in range(1, count + 1)]
+    peak = min(max_angular_speed,
+               math.sqrt(2 * abs(angle) * max_angular_acceleration / math.pi))
+    ramp = math.pi * peak / (2 * max_angular_acceleration)
+    duration = abs(angle) / peak + ramp
+    count = max(2, math.ceil(duration / dt))
+    # 整数帧对齐只拉伸时间，避免最后一帧补角或跨 ±π 跳变。
+    time = np.linspace(0.0, duration, count + 1)[1:]
+    t = np.minimum(time, duration - time)
+    progress = peak * np.where(
+        t < ramp, (t - ramp / math.pi * np.sin(math.pi * t / ramp)) / 2,
+        t - ramp / 2)
+    progress = np.where(time > duration / 2, abs(angle) - progress, progress)
+    return (start_yaw + np.sign(angle) * progress).tolist()
 
 
 def trapezoidal_speed_profile(distance, max_speed, acceleration, deceleration, dt):

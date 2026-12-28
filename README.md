@@ -44,6 +44,8 @@ bash scripts/environment/run_validation.sh \
 
 ### 生成直行、转弯和倒车轨迹
 
+[查看转弯优化前后对照](docs/deployment.md#检查转向与动作衔接)，含原速短片、线速度和角速度曲线。
+
 常规运动轨迹使用 `motion.generation_profile: rich`。`generation.composition_mode` 控制每条路线的动作组成：`mixed` 混合单动作和组合动作，`single` 每条路线只用一种动作，`composite` 每条路线组合多个动作。rich 单动作包括掉头弧线、盲端倒车、S 型和切向曲线。想在一个小批次里覆盖四种动作时，先把配置中的 `generation.composition_mode` 改为 `single`，再用 `--count 4`；批次调度会给四条路线各分配一种动作。直行段不单独排程：生成路径中的直行部分会自动标记，连续距离至少 2 m 且朝向变化小于 5°时写入 `straight_forward` 或 `straight_backward`。动作 Tag 依据实际生成的轨迹写入。
 
 通过对应底盘配置运行批次：

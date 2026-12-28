@@ -65,6 +65,10 @@ class ConfigTest(unittest.TestCase):
 
         cases = [
             ("motion.linear_speed_mps", lambda c: c["motion"].update(linear_speed_mps=0)),
+            ("motion.max_angular_acceleration_radps2", lambda c: c["motion"].update(
+                max_angular_acceleration_radps2=float("inf"))),
+            ("motion.max_angular_acceleration_radps2", lambda c: c["motion"].update(
+                max_angular_acceleration_radps2=0)),
             ("camera.width", lambda c: c["camera"].update(width="large")),
             ("navigation.start", lambda c: c["navigation"].update(start=[0, 0, 0], goal=None)),
             ("navigation.sample_attempts", lambda c: c["navigation"].pop("sample_attempts")),

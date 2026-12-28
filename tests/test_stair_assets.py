@@ -15,6 +15,7 @@ from src.stairs.assets import (asset_to_habitat, load_stair_assets,
 ASSET_DIR = Path(
     "/data/projects/agent/simready/sand3d/.scratch/stair_batch/glb")
 PARAMETERS_CSV = ASSET_DIR.parent / "parameters.csv"
+GENERIC_ASSET_DIR = Path(__file__).resolve().parents[1] / "data/stairs_glb"
 
 
 class StairCoordinateTest(unittest.TestCase):
@@ -99,6 +100,36 @@ class StairAssetsTest(unittest.TestCase):
             stairs = load_stair_assets(root)
 
         self.assertEqual([item.asset_id for item in stairs], ["stair_001"])
+
+
+@unittest.skipUnless(GENERIC_ASSET_DIR.is_dir(), "通用楼梯 GLB 目录不可用")
+class GenericStairAssetsTest(unittest.TestCase):
+    """验证无参数清单的六种通用楼梯模型几何恢复。"""
+
+    def test_all_six_models_have_centered_treads_and_correct_turns(self):
+        """六个模型均提取规则踏面，L/U 转角方向按实际梯段区分。"""
+        stairs = {item.asset_id: item for item in
+                  load_stair_assets(GENERIC_ASSET_DIR)}
+        self.assertEqual(len(stairs), 6)
+        self.assertEqual(stairs["stair-l-turn-housed-walnut"].kind, "l_turn")
+        self.assertEqual(stairs["stair-u-turn-switchback"].kind, "u_turn")
+        for stair in stairs.values():
+            with self.subTest(asset_id=stair.asset_id):
+                self.assertGreaterEqual(len(stair.tread_centers), 10)
+                self.assertGreaterEqual(stair.step_rise_m, 0.12)
+                self.assertLessEqual(stair.step_rise_m, 0.23)
+                self.assertGreater(stair.tread_depth_m, 0.2)
+                self.assertLess(stair.tread_depth_m, 0.5)
+                self.assertTrue(np.all(np.diff(stair.tread_centers[:, 1]) > 0))
+        u_turn = stairs["stair-u-turn-switchback"]
+        differences = np.diff(u_turn.tread_centers[:, [0, 2]], axis=0)
+        split = next(index for index, delta in enumerate(differences)
+                     if np.linalg.norm(delta) > 0.5)
+        first = differences[:split]
+        second = differences[split + 1:]
+        first /= np.maximum(np.linalg.norm(first, axis=1, keepdims=True), 1e-9)
+        second /= np.maximum(np.linalg.norm(second, axis=1, keepdims=True), 1e-9)
+        self.assertLess(float(np.dot(first.mean(axis=0), second.mean(axis=0))), -0.7)
 
 
 if __name__ == "__main__":

@@ -158,8 +158,8 @@ def build_obstacle_scenario(pathfinder, points, obstacles, config, route_planner
     return route, requested_obstacles
 
 
-def build_edge_follow_scenario(pathfinder, points, config):
-    """从真实 NavMesh 边界边提取持续贴边路线，并向可行区域内侧偏移。"""
+def build_edge_follow_scenario(pathfinder, points, config, *, include_connectors=True):
+    """向可行区域内侧偏移边界，可交给运动规划器在里程预算内选择两端接缝。"""
     settings = config.get("navigation_scenarios", {})
     distance = float(settings.get("edge_distance_m", 0.6))
     spacing = float(settings.get("edge_sample_spacing_m", 0.5))
@@ -271,7 +271,7 @@ def build_edge_follow_scenario(pathfinder, points, config):
             raise RuntimeError("edge-follow 边界拐角之间没有 NavMesh 连接")
         connected.extend(np.asarray(connector.points, dtype=np.float32)[1:])
     boundary_route = np.asarray(connected, dtype=np.float32)
-    if not hasattr(pathfinder, "find_path"):
+    if not include_connectors or not hasattr(pathfinder, "find_path"):
         return boundary_route
     endpoints = (points[0].astype(np.float32), points[-1].astype(np.float32))
     anchored = [endpoints[0]]

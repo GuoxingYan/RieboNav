@@ -39,6 +39,8 @@ class StairAsset:
     vertical_scale: float
     source_bounds: np.ndarray
     turn_landing_center: np.ndarray | None = None
+    turn_landing_size_m: np.ndarray | None = None
+    use_walkable_ramp_collision: bool = False
 
 
 def _read_glb(path):
@@ -315,6 +317,151 @@ def _parse_asset(path, row):
     )
 
 
+def _horizontal_components(faces, areas):
+    """按共享边拆分水平面片，避免把相邻楼梯面合并求中心。"""
+    edge_faces = {}
+    for face_index, face in enumerate(faces):
+        points = [tuple(np.round(point, 5)) for point in face]
+        for index in range(3):
+            edge = tuple(sorted((points[index], points[(index + 1) % 3])))
+            edge_faces.setdefault(edge, []).append(face_index)
+    adjacency = [set() for _ in faces]
+    for linked in edge_faces.values():
+        for face_index in linked[1:]:
+            adjacency[linked[0]].add(face_index)
+            adjacency[face_index].add(linked[0])
+    visited, components = set(), []
+    for start in range(len(faces)):
+        if start in visited:
+            continue
+        pending, members = [start], []
+        visited.add(start)
+        while pending:
+            current = pending.pop()
+            members.append(current)
+            for neighbor in adjacency[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    pending.append(neighbor)
+        indices = np.asarray(members, dtype=np.int64)
+        selected, selected_areas = faces[indices], areas[indices]
+        center = np.average(selected.mean(axis=1), axis=0,
+                            weights=selected_areas)
+        footprint = selected[:, :, [0, 2]].reshape(-1, 2)
+        components.append({
+            "height": float(center[1]),
+            "area": float(selected_areas.sum()),
+            "center": center,
+            "bounds": np.stack((footprint.min(axis=0), footprint.max(axis=0))),
+        })
+    return components
+
+
+def _parse_generic_asset(path):
+    """从标准 Y-up GLB 的水平顶面连通面片恢复踏面与转角平台。"""
+    document, binary = _read_glb(path)
+    matrices = _world_matrices(document)
+    triangle_groups, all_vertices = [], []
+    for index, node in enumerate(document["nodes"]):
+        if "mesh" not in node:
+            continue
+        for triangles in _mesh_triangles(document, binary, node, matrices[index]):
+            triangle_groups.append(triangles)
+            all_vertices.append(triangles.reshape(-1, 3))
+    if not triangle_groups:
+        raise ValueError("GLB 没有可解析的三角面")
+    triangles = np.concatenate(triangle_groups, axis=0)
+    vertices = np.concatenate(all_vertices, axis=0)
+    cross = np.cross(triangles[:, 1] - triangles[:, 0],
+                     triangles[:, 2] - triangles[:, 0])
+    doubled_area = np.linalg.norm(cross, axis=1)
+    upward = ((doubled_area > 1e-9)
+              & (cross[:, 1] / np.maximum(doubled_area, 1e-9) > 0.999))
+    faces, areas = triangles[upward], doubled_area[upward] / 2.0
+    if not len(faces):
+        raise ValueError("GLB 没有朝上的水平表面，无法识别踏面")
+    heights = faces[:, :, 1].mean(axis=1)
+    levels = []
+    for face_index in np.argsort(heights, kind="stable"):
+        if not levels or heights[face_index] - levels[-1][0] > 0.008:
+            levels.append([float(heights[face_index]), [int(face_index)]])
+        else:
+            levels[-1][1].append(int(face_index))
+    surfaces = []
+    for _, indices in levels:
+        surfaces.extend(_horizontal_components(faces[indices], areas[indices]))
+    small_areas = [item["area"] for item in surfaces
+                   if 0.12 <= item["area"] <= 0.8]
+    if not small_areas:
+        raise ValueError("GLB 中没有面积合理的踏面候选")
+    tread_area = float(np.median(small_areas))
+    tread_surfaces = [item for item in surfaces
+                      if 0.70 * tread_area <= item["area"] <= 1.8 * tread_area]
+    platforms = [item for item in surfaces if item["area"] >= 2.5 * tread_area]
+    turn_surface = max(platforms, key=lambda item: item["area"]) if platforms else None
+    tread_surfaces.sort(key=lambda item: item["height"])
+    deduplicated = []
+    for surface in tread_surfaces:
+        duplicate = next((index for index, other in enumerate(deduplicated)
+                          if abs(surface["height"] - other["height"]) < 0.08
+                          and np.linalg.norm(surface["center"][[0, 2]]
+                                             - other["center"][[0, 2]]) < 0.06), None)
+        if duplicate is None:
+            deduplicated.append(surface)
+        elif surface["height"] > deduplicated[duplicate]["height"]:
+            deduplicated[duplicate] = surface
+    tread_surfaces = sorted(deduplicated, key=lambda item: item["height"])
+    tread_centers = np.asarray([item["center"] for item in tread_surfaces])
+    if len(tread_centers) < 3:
+        raise ValueError("GLB 中可识别的踏面少于三级")
+    rises = np.diff(tread_centers[:, 1])
+    horizontal_steps = np.linalg.norm(
+        np.diff(tread_centers[:, [0, 2]], axis=0), axis=1)
+    normal_rises = rises[(rises > 0.08) & (rises < 0.30)]
+    normal_steps = horizontal_steps[(horizontal_steps > 0.05)
+                                    & (horizontal_steps < 0.8)]
+    if not len(normal_rises) or not len(normal_steps):
+        raise ValueError("GLB 踏面高度或进深序列无效")
+    step_rise, tread_depth = float(np.median(normal_rises)), float(np.median(normal_steps))
+    tread_widths = [float(np.max(item["bounds"][1] - item["bounds"][0]))
+                    for item in tread_surfaces]
+    width = float(np.median(tread_widths))
+    if not 0.12 <= step_rise <= 0.23 or tread_depth <= 0.05 or width <= 0.2:
+        raise ValueError("GLB 自动恢复的阶高、进深或净宽超出楼梯范围")
+    turn_center = (None if turn_surface is None else
+                   np.asarray(turn_surface["center"], dtype=np.float64))
+    directions = np.diff(tread_centers[:, [0, 2]], axis=0)
+    horizontal_steps = np.linalg.norm(directions, axis=1)
+    turn_split = (None if turn_center is None else
+                  int(np.argmax(horizontal_steps)))
+    first_flight_count = (len(tread_centers) if turn_split is None
+                          else turn_split + 1)
+    names = [f"flight_{0 if index < first_flight_count else 1}_tread_{index:02d}"
+             for index in range(len(tread_centers))]
+    bounds = np.stack((vertices.min(axis=0), vertices.max(axis=0)))
+    normals = np.tile(np.asarray([0.0, 1.0, 0.0]), (len(tread_centers), 1))
+    kind = "straight"
+    if turn_center is not None:
+        split = int(turn_split)
+        before, after = directions[:split], directions[split + 1:]
+        if len(before) and len(after):
+            first = np.mean(before / np.maximum(np.linalg.norm(before, axis=1, keepdims=True), 1e-9), axis=0)
+            second = np.mean(after / np.maximum(np.linalg.norm(after, axis=1, keepdims=True), 1e-9), axis=0)
+            kind = "u_turn" if float(np.dot(first, second)) < -0.7 else "l_turn"
+        else:
+            kind = "l_turn"
+    return StairAsset(
+        asset_id=path.stem, asset_path=path, kind=kind, up_axis="Y",
+        width_m=width, tread_depth_m=tread_depth, step_rise_m=step_rise,
+        tread_centers=tread_centers, tread_normals=normals,
+        tread_node_names=tuple(names), top_landing_center=tread_centers[-1].copy(),
+        vertical_scale=1.0, source_bounds=bounds, turn_landing_center=turn_center,
+        turn_landing_size_m=(None if turn_surface is None else
+                             turn_surface["bounds"][1]
+                             - turn_surface["bounds"][0]),
+        use_walkable_ramp_collision=True)
+
+
 def stair_route_centers(asset):
     """将转角平台中心插入首个梯段与后续踏面之间。"""
     centers = np.asarray(asset.tread_centers, dtype=np.float64)
@@ -335,17 +482,16 @@ def load_stair_assets(directory, parameters_csv=None):
     directory = Path(directory)
     if parameters_csv is None:
         in_directory = directory / "parameters.csv"
-        parameters_csv = (in_directory if in_directory.is_file()
-                          else directory.parent / "parameters.csv")
+        parent_csv = directory.parent / "parameters.csv"
+        parameters_csv = (in_directory if in_directory.is_file() else
+                          parent_csv if parent_csv.is_file() else None)
     rows = _parameter_rows(parameters_csv)
     assets = []
-    for path in sorted(directory.glob("stair_*.glb")):
+    for path in sorted(directory.glob("*.glb")):
         row = rows.get(path.stem)
-        if row is None:
-            _LOGGER.warning("跳过缺少匹配参数行的楼梯资产：%s", path.name)
-            continue
         try:
-            assets.append(_parse_asset(path, row))
+            assets.append(_parse_generic_asset(path) if row is None
+                          else _parse_asset(path, row))
         except (KeyError, OSError, ValueError, json.JSONDecodeError,
                 struct.error, IndexError, TypeError) as error:
             _LOGGER.warning("跳过无法解析的楼梯资产 %s：%s", path.name, error)

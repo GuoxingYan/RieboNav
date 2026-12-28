@@ -1,6 +1,7 @@
 # 中文文件说明：读取并验证导航数据生成配置，同时解析项目资源路径。
 
 from collections.abc import Mapping
+import math
 from numbers import Real
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def _check(condition, field, requirement):
 
 
 def load_config(path):
-    """读取 YAML 并验证路径、运动学和新增拐角平滑开关等运行约束。"""
+    """读取 YAML 并验证路径和运动约束等运行配置。"""
     with path.open(encoding="utf-8") as stream:
         config = _mapping(yaml.safe_load(stream), "配置")
     motion = _mapping(_value(config, "motion", "配置"), "motion")
@@ -66,6 +67,10 @@ def load_config(path):
             _check(_number(group, key, name) > 0, f"{name}.{key}", "必须为正数")
     for key in ("max_acceleration_mps2", "max_deceleration_mps2"):
         _check(_number(motion, key, "motion", 0) > 0, f"motion.{key}", "必须为正数")
+    if "max_angular_acceleration_radps2" in motion:
+        alpha = _number(motion, "max_angular_acceleration_radps2", "motion")
+        _check(math.isfinite(alpha) and alpha > 0, "motion.max_angular_acceleration_radps2",
+               "必须是有限正数")
 
     avoidance = _mapping(config.get("avoidance", {}), "avoidance")
     if avoidance.get("enabled", False):
@@ -164,7 +169,7 @@ def load_config(path):
         _check(_number(generation, "action_attempts_per_scale", "generation", 20) > 0,
                "generation.action_attempts_per_scale", "必须为正数")
     actions = _mapping(motion.get("actions", {}), "motion.actions")
-    probability = _number(actions, "tangent_connector_probability", "motion.actions", 0.35)
+    probability = _number(actions, "tangent_connector_probability", "motion.actions", 1.0)
     _check(0 <= probability <= 1, "motion.actions.tangent_connector_probability",
            "必须在 0 至 1 之间")
     return config

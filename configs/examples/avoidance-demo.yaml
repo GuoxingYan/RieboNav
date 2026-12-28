@@ -57,7 +57,7 @@ navigation:
   goal: null
 
 motion:
-  # rich 使用丰富动作模板；设为 legacy 可恢复旧的直线路段与停车原地转向。
+  # rich 组合动作模板，legacy 沿最短路规划。legacy 关闭平滑时逐段停车转向。
   generation_profile: rich
   # 底盘运动学：差速允许低速原地调向；Ackermann 额外受最小转弯半径约束。
   model: differential_drive

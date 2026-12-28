@@ -1,5 +1,6 @@
 """中文文件说明：验证楼梯逐级中心往返路线和顶部转向。"""
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest import mock
 
 import numpy as np
 
+from src.navigation.motion_primitives import motion_smoothness
 from src.navigation.stair_trajectory import build_stair_round_trip
 from src.stairs.assets import StairAsset
 from src.stairs.scenario import StairPlacement
@@ -115,10 +117,42 @@ class StairTrajectoryTest(unittest.TestCase):
                        if np.allclose(frame[0], asset.turn_landing_center)]
         self.assertTrue(turn_frames)
 
+    def test_open_landings_turn_in_motion_and_keep_both_flights_centered(self):
+        """L 和 U 平台应连续通过，只有顶端允许停下掉头，回程同样逐级踩点。"""
+        for kind in ("l_turn", "u_turn"):
+            with self.subTest(kind=kind):
+                centers = np.array([[0., (i + 1) * 0.16, 1.48 - i * 0.32] for i in range(6)])
+                if kind == "l_turn":
+                    landing = [0., 0.48, 0.]
+                    centers[3:, 0] = [0.84, 1.16, 1.48]
+                    centers[3:, 2] = 0.
+                else:
+                    landing = [0.8, 0.48, 0.]
+                    centers[3:, 0] = 1.6
+                    centers[3:, 2] = [0.84, 1.16, 1.48]
+                asset = replace(
+                    self.asset, kind=kind, tread_centers=centers,
+                    tread_node_names=tuple(f"flight_{i // 3}_tread_{i % 3}" for i in range(6)),
+                    turn_landing_center=np.asarray(landing), top_landing_center=centers[-1])
+                trajectory = build_stair_round_trip(
+                    _FlatPathfinder(), replace(self.placement, asset=asset), self.motion)
+                up, down = trajectory.turnaround_index, trajectory.turnaround_end_index
+                xyz = np.asarray([f[0] for f in trajectory.frames])
+                stopped = np.flatnonzero(np.linalg.norm(np.diff(xyz, axis=0), axis=1) < 1e-9)
+                np.testing.assert_array_equal(stopped, np.arange(up, down))
+                for phase in (xyz[:up + 1], xyz[down:][::-1]):
+                    errors = np.linalg.norm(phase[:, None, :] - centers[None, :, :], axis=2)
+                    self.assertTrue((np.diff(errors.argmin(axis=0)) > 0).all())
+                    self.assertLess(errors.min(axis=0).max(), 1e-6)
+                    self.assertLess(np.linalg.norm(phase - landing, axis=1).min(), 1e-6)
+                stats = motion_smoothness(trajectory.frames, self.motion["fps"])
+                self.assertLessEqual(stats["peak_speed_mps"], 0.5 + 1e-8)
+                self.assertLessEqual(stats["peak_angular_acceleration_radps2"], 2.4 + 1e-8)
+
     def test_wide_treads_follow_navmesh_without_forcing_tread_centers(self):
         """进深达到阈值时使用 NavMesh 路径，路线节点不逐级锁定踏面中心。"""
         wide_asset = StairAsset(
-            **{**self.asset.__dict__, "tread_depth_m": 0.6})
+            **{**self.asset.__dict__, "tread_depth_m": 0.5})
         placement = StairPlacement(
             wide_asset, self.placement.translation, self.placement.yaw_rad,
             self.placement.transform, self.placement.navmesh_path,

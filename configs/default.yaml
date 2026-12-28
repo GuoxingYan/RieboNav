@@ -61,7 +61,7 @@ navigation:
   goal: null
 
 motion:
-  # rich 使用丰富动作模板；设为 legacy 可恢复旧的直线路段与停车原地转向。
+  # rich 组合动作模板，legacy 沿最短路规划。legacy 关闭平滑时逐段停车转向。
   generation_profile: rich
   # 底盘运动学：差速允许低速原地调向；Ackermann 额外受最小转弯半径约束。
   model: differential_drive
@@ -82,6 +82,8 @@ motion:
   linear_speed_mps: 1.0
   # 朝向调整的最大角速度（弧度/秒），相邻输出帧的 yaw 变化不会超过此上限。
   angular_speed_radps: 1.2
+  # 行进转弯和原地转向的角加速度上限（弧度/秒²）。
+  max_angular_acceleration_radps2: 2.4
   # 最大线加速度（米/秒²）；控制起步和重新加速的平滑程度。
   max_acceleration_mps2: 1.0
   # 最大制动减速度（米/秒²）；越小制动距离越长。
@@ -109,7 +111,7 @@ motion:
     # 机器人在盲端停留时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
-    tangent_connector_probability: 0.35
+    tangent_connector_probability: 1.0
     # 每条路线最多尝试增加连接路段的次数。
     route_extension_attempts: 40
 
@@ -181,6 +183,9 @@ navigation_scenarios:
   near_obstacle_fraction: 0.45
   # 近路线障碍相对路线中心线的横向偏移（米）。
   near_obstacle_lateral_offset_m: 0.8
+  # 贴边场景的边界内缩距离和采样间隔（米）。启用场景后也可直接复用本配置。
+  edge_distance_m: 0.6
+  edge_sample_spacing_m: 0.5
   # 障碍物放置位置的随机扰动上限（米）。
   placement_jitter_m: 0.1
   # 当前障碍物布局不可行时，沿同一基础路线重新选择位置的次数。

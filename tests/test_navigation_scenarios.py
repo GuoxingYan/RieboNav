@@ -4,6 +4,7 @@
 import json
 import struct
 import unittest
+from unittest.mock import patch
 import numpy as np
 import tempfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from src.obstacles.scenarios import (choose_scenario, gate_is_passable,
                                      merge_scenario_tag, narrow_passage_result_tag)
 from src.obstacles.asset_geometry import glb_vertical_bounds, scaled_asset_transform, obj_vertical_bounds
 from src.navigation.avoidance import plan_around_obstacles
+from src.navigation.edge_follow import _edge_candidates
 from src.obstacles.orchestration import build_edge_follow_scenario
 from src.obstacles.placement import (scenario_obstacles,
                                     vary_scenario_placement_candidate,
@@ -303,6 +305,21 @@ class NavigationScenarioTest(unittest.TestCase):
         center = np.asarray(descriptors[0]["center"])[[0, 2]]
         distance = np.linalg.norm(route[:, [0, 2]] - center, axis=1).min()
         self.assertGreaterEqual(distance, descriptors[0]["planning_clearance_radius_m"] - 0.02)
+
+    def test_edge_selection_checks_both_directions_and_route_budget(self):
+        """反向给出边界时仍按起终点选取子段，无法满足长度时拒绝候选。"""
+        points = np.array([[0., 0., 0.], [10., 0., 0.]])
+        boundary = np.array([[9., 0., 1.], [5., 0., 1.], [1., 0., 1.]])
+
+        def direct(_finder, first, last):
+            """合成平面中以直线作为测地连接。"""
+            return np.stack((first, last))
+
+        with patch("src.navigation.edge_follow._shortest_path", side_effect=direct):
+            path = next(_edge_candidates(None, points, boundary, 10., 11.))
+            np.testing.assert_allclose(path[[0, -1]], points)
+            np.testing.assert_allclose(path[1:-1], boundary[::-1])
+            self.assertFalse(list(_edge_candidates(None, points, boundary, 0., 9.)))
 
     def test_edge_follow_tracks_a_consistent_boundary_offset(self):
         """沿边路线持续保持配置距离，并沿同一侧边界前进。"""

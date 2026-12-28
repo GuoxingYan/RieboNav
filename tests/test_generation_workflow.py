@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from src.generation.types import BatchOptions, RouteRequest
 from src.generation.report import build_final_report
-from src.generation.workflow import run_one, run_route
+from src.generation.workflow import _plan_detour_sections, _reverse_tip, run_one, run_route
 from src.navigation.planner import frames_within_navmesh
 import numpy as np
 
@@ -31,6 +31,40 @@ class GenerationWorkflowTest(unittest.TestCase):
         frames = [(np.array([0., 0., 0.]), 0., 0.),
                   (np.array([1., 0., 0.]), 0., 0.1)]
         self.assertFalse(frames_within_navmesh(StripNavmesh(), frames))
+
+    def test_detour_cannot_skip_the_reverse_exit(self):
+        """障碍位于返回入口之后时，规划窗口不得越过倒车的终点。"""
+        points = np.array([[-4., 0., 0.], [0., 0., 0.], [6., 0., 0.],
+                           [0., 0., 0.], [0., 0., 3.], [0., 0., 6.]])
+        frames = [(p, 0., i) for i, p in enumerate(points)]
+        reverse = [{"type": "dead_end_reverse", "start_frame": 2, "end_frame": 3}]
+        tip = _reverse_tip(points, frames, reverse)
+        self.assertEqual(tip, 2)
+        self.assertIsNone(_reverse_tip(points, frames, []))
+        cfg = {"navigation_scenarios": {}}
+        obstacle = [0., 0., 3., 1.]
+        alternate = np.array([points[3], [2., 0., 3.], points[-1]])
+        with patch("src.generation.workflow.plan_around_obstacles",
+                   return_value=(alternate, [])) as plan:
+            detour, span = _plan_detour_sections(None, points, tip, [], cfg, [obstacle], False)
+        np.testing.assert_allclose(plan.call_args.args[1], points[3:])
+        np.testing.assert_allclose(detour[:4], points[:4])
+        self.assertEqual(span, (2, 3))
+        with self.assertRaisesRegex(RuntimeError, "倒车事件"):
+            _reverse_tip(points, frames, [{**reverse[0], "end_frame": 4}])
+
+    def test_obstructed_outbound_is_reused_for_return(self):
+        """障碍挡在盲端内部时只规划一次，返程精确复用去程几何并保留区间。"""
+        points = np.array([[0., 0., 0.], [6., 0., 0.], [0., 0., 0.]])
+        outbound = np.array([points[0], [2., 0., 1.5], [4., 0., 1.5], points[1]])
+        with patch("src.generation.workflow.plan_around_obstacles",
+                   return_value=(outbound, [])) as plan:
+            detour, span = _plan_detour_sections(
+                None, points, 1, [], {"navigation_scenarios": {}}, [[3., 0., 0., 1.]], False)
+        plan.assert_called_once()
+        np.testing.assert_allclose(plan.call_args.args[1], points[:2])
+        np.testing.assert_allclose(detour[span[0]:span[1] + 1], outbound[::-1])
+        self.assertEqual(span, (3, 6))
 
     def test_request_snapshots_legacy_options(self):
         """旧参数变动不会影响已经创建的路线请求。"""

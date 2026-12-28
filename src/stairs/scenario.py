@@ -56,11 +56,14 @@ def stair_navmesh_cache_key(scene_fingerprint, asset, transform, nav_config):
             "top_landing_center": np.asarray(
                 asset.top_landing_center).tolist(),
             "source_bounds": np.asarray(asset.source_bounds).tolist(),
+            "use_walkable_ramp_collision": bool(
+                asset.use_walkable_ramp_collision),
         },
         "transform": transform,
         "navmesh": navmesh_cache_settings(nav_config),
         "include_static_objects": False,
         "stair_geometry_merged_into_stage": True,
+        "stair_collision_proxy_version": 11,
     }
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"),
                          ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -78,6 +81,11 @@ def transform_stair_points(points, translation, yaw_rad):
     return values @ rotation.T + np.asarray(translation, dtype=np.float64)
 
 
+def _stair_translation_height(ground_height, asset_bottom_height):
+    """将楼梯网格最低点对齐到采样地面高度。"""
+    return float(ground_height) - float(asset_bottom_height)
+
+
 def stair_ground_entry_local(asset):
     """返回最低踏面前缘外侧、与楼梯中心线对齐的地面入口坐标。"""
     outward = (asset.tread_centers[0, [0, 2]]
@@ -87,24 +95,30 @@ def stair_ground_entry_local(asset):
         raise ValueError("最低两级踏面没有水平进深")
     outward /= length
     entry = asset.tread_centers[0].copy()
-    entry[[0, 2]] += outward * asset.tread_depth_m * 0.5
+    clearance = (asset.tread_depth_m * 0.5
+                 if asset.use_walkable_ramp_collision else 0.0)
+    entry[[0, 2]] += outward * (asset.tread_depth_m * 0.5 + clearance)
+    # 地面应接到第一级前方。以踏面高度对齐会把第一级埋入场景地面。
     entry[1] = asset.source_bounds[0, 1]
     return entry
 
 
 def _write_transformed_mesh(asset, translation, yaw_rad, destination):
     """把 GLB 三角面校准到 Habitat 坐标并写为碰撞 OBJ。"""
-    document, binary = _read_glb(asset.asset_path)
-    matrices = _world_matrices(document)
     triangles = []
-    for index, node in enumerate(document["nodes"]):
-        if "mesh" not in node:
-            continue
-        for mesh_triangles in _mesh_triangles(
-                document, binary, node, matrices[index]):
-            triangles.append(asset_to_habitat(
-                mesh_triangles.reshape(-1, 3), asset.up_axis,
-                asset.vertical_scale).reshape(-1, 3, 3))
+    if asset.use_walkable_ramp_collision:
+        triangles.append(_stair_walkable_ramp_triangles(asset))
+    else:
+        document, binary = _read_glb(asset.asset_path)
+        matrices = _world_matrices(document)
+        for index, node in enumerate(document["nodes"]):
+            if "mesh" not in node:
+                continue
+            for mesh_triangles in _mesh_triangles(
+                    document, binary, node, matrices[index]):
+                triangles.append(asset_to_habitat(
+                    mesh_triangles.reshape(-1, 3), asset.up_axis,
+                    asset.vertical_scale).reshape(-1, 3, 3))
     if not triangles:
         raise ValueError(f"楼梯资产没有三角面：{asset.asset_id}")
     vertices = transform_stair_points(
@@ -117,6 +131,58 @@ def _write_transformed_mesh(asset, translation, yaw_rad, destination):
         for face in range(0, len(vertices), 3):
             stream.write(f"f {face+1} {face+2} {face+3}\n")
     return vertices
+
+
+def _stair_walkable_ramp_triangles(asset):
+    """按踏面中心和阶高生成连续可走碰撞坡面，保留原 GLB 单独渲染。"""
+    route = np.vstack((stair_ground_entry_local(asset),
+                       stair_route_centers(asset),
+                       asset.top_landing_center))
+    points = []
+    for point in route:
+        if not points or np.linalg.norm(point - points[-1]) > 1e-6:
+            points.append(point.copy())
+    triangles = []
+    for segment_index, (start, end) in enumerate(zip(points[:-1], points[1:])):
+        direction = end[[0, 2]] - start[[0, 2]]
+        length = float(np.linalg.norm(direction))
+        if length <= 1e-6:
+            continue
+        direction /= length
+        lateral = np.asarray([-direction[1], direction[0]])
+        # 入口的斜坡只需与地面轻微重叠，避免在地面下产生额外可行层。
+        start_extension = 0.02 if segment_index == 0 else 0.08
+        end_extension = 0.08
+        extended_start = start.copy()
+        extended_end = end.copy()
+        slope = (end[1] - start[1]) / length
+        extended_start[[0, 2]] -= direction * start_extension
+        extended_end[[0, 2]] += direction * end_extension
+        extended_start[1] -= slope * start_extension
+        extended_end[1] += slope * end_extension
+        half_width = asset.width_m / 2.0
+        corners = []
+        for point, side in ((extended_start, -1), (extended_start, 1),
+                            (extended_end, 1), (extended_end, -1)):
+            corner = point.copy()
+            corner[[0, 2]] += lateral * side * half_width
+            corners.append(corner)
+        quad = np.asarray(corners)
+        triangles.extend((quad[[0, 1, 2]], quad[[0, 2, 3]]))
+    if asset.turn_landing_center is not None:
+        center = np.asarray(asset.turn_landing_center, dtype=np.float64)
+        size = (np.asarray(asset.turn_landing_size_m, dtype=np.float64)
+                if asset.turn_landing_size_m is not None else
+                np.asarray([asset.width_m, asset.width_m]))
+        half = size / 2.0 + 0.08
+        corners = np.asarray([
+            [center[0] - half[0], center[1], center[2] - half[1]],
+            [center[0] + half[0], center[1], center[2] - half[1]],
+            [center[0] + half[0], center[1], center[2] + half[1]],
+            [center[0] - half[0], center[1], center[2] + half[1]],
+        ])
+        triangles.extend((corners[[0, 3, 2]], corners[[0, 2, 1]]))
+    return np.asarray(triangles, dtype=np.float64)
 
 
 def _append_triangles_to_collision_ply(source_path, stair_vertices, destination):
@@ -211,7 +277,8 @@ def _cache_matches(navmesh_path, metadata_path, expected):
 
 
 def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
-                            seed, habitat_api=None, max_attempts=8):
+                            seed, habitat_api=None, max_attempts=8,
+                            fixed_placement=None):
     """确定性选择并放置楼梯，含楼梯静态对象时烘焙专属 NavMesh。"""
     if not assets:
         raise ValueError("没有可用于楼梯场景的解析资产")
@@ -234,12 +301,16 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
     if not compatible_assets:
         raise ValueError("楼梯资产的阶高均超过当前 NavMesh 最大跨阶高度")
     asset_order = rng.permutation(len(compatible_assets))
-    total_attempts = max(1, int(max_attempts))
+    total_attempts = (1 if fixed_placement is not None
+                       else max(1, int(max_attempts)))
     per_asset_attempts = max(
         1, math.ceil(total_attempts / min(len(compatible_assets), 4)))
     cache_dir = scene_dir / ".stair_navmesh_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     settings = build_navmesh_settings(nav_config, habitat_api)
+    if any(asset.use_walkable_ramp_collision for asset in assets):
+        settings.region_min_size = 5.0
+        settings.detail_sample_dist = 1.0
     scene_digest = hashlib.sha256()
     with collision_scene.open("rb") as stream:
         for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
@@ -257,15 +328,23 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
         for attempt in range(min(per_asset_attempts,
                                  total_attempts - attempt_count)):
             attempt_count += 1
-            ground = np.asarray(pathfinder.get_random_navigable_point(),
-                                dtype=np.float64)
+            if fixed_placement is None:
+                ground = np.asarray(pathfinder.get_random_navigable_point(),
+                                    dtype=np.float64)
+            else:
+                ground = np.asarray(fixed_placement["entry_point"],
+                                    dtype=np.float64)
+                if ground.shape != (3,) or not np.isfinite(ground).all():
+                    raise ValueError("固定楼梯入口必须是有限三维坐标")
             if not np.isfinite(ground).all():
                 continue
-            yaw = float(rng.uniform(-math.pi, math.pi))
+            yaw = (float(rng.uniform(-math.pi, math.pi))
+                   if fixed_placement is None
+                   else float(fixed_placement["yaw_rad"]))
             entry_local = stair_ground_entry_local(asset)
             rotated_entry = transform_stair_points(entry_local, np.zeros(3), yaw)
             translation = np.asarray([
-                ground[0] - rotated_entry[0], ground[1] - asset.source_bounds[0, 1],
+                ground[0] - rotated_entry[0], ground[1] - entry_local[1],
                 ground[2] - rotated_entry[2]], dtype=np.float64)
             ground_probe = ground.copy()
             snapped_ground = np.asarray(
@@ -275,7 +354,8 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
                     or np.linalg.norm(snapped_ground[[0, 2]]
                                       - ground_probe[[0, 2]]) > 0.10):
                 continue
-            translation[1] = snapped_ground[1]
+            translation[1] = _stair_translation_height(
+                snapped_ground[1], entry_local[1])
             transform = {"translation": translation.tolist(), "yaw_rad": yaw}
             key = stair_navmesh_cache_key(
                 scene_fingerprint, asset, transform, nav_config)
@@ -287,6 +367,8 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
             metadata = {"cache_key": key, "asset_id": asset.asset_id,
                         "transform": transform,
                         "navmesh_settings": navmesh_cache_settings(nav_config),
+                        "region_min_size": float(settings.region_min_size),
+                        "detail_sample_dist": float(settings.detail_sample_dist),
                         "include_static_objects": False,
                         "stair_geometry_merged_into_stage": True}
             if (collision_path.is_file() and combined_scene_path.is_file()
@@ -363,16 +445,33 @@ def prepare_stair_placement(pathfinder, scene_dir, assets, nav_config,
 def _stair_points_connected(pathfinder, points):
     """确认每级踏面和顶部平台都可走且属于同一 NavMesh 连通岛。"""
     values = np.asarray(points, dtype=np.float64)
-    islands = []
-    for point in values:
+    islands, valid = [], True
+    for index, point in enumerate(values):
         snapped = np.asarray(pathfinder.snap_point(point.astype(np.float32)),
                              dtype=np.float64)
-        if (not np.isfinite(snapped).all()
-                or np.linalg.norm(snapped - point) > 0.20
-                or not pathfinder.is_navigable(snapped.astype(np.float32), 0.05)):
-            return False
+        distance = (float(np.linalg.norm(snapped - point))
+                    if np.isfinite(snapped).all() else float("inf"))
+        # 与逐级轨迹的入口和踏面容差一致，避免选中下层地面后才在采样阶段失败。
+        horizontal_error = float(np.linalg.norm((snapped - point)[[0, 2]]))
+        vertical_limit = 0.20 if index == 0 else 0.12
+        navigable = (np.isfinite(snapped).all()
+                     and pathfinder.is_navigable(
+                         snapped.astype(np.float32), 0.05))
+        if (not navigable or horizontal_error > 0.01
+                or abs(float(snapped[1] - point[1])) > vertical_limit):
+            _LOGGER.warning(
+                "楼梯导航点 %d 未落在 NavMesh 上：点位=%s，吸附点=%s，"
+                "偏差=%.3f m，可导航=%s",
+                index, np.round(point, 3).tolist(),
+                np.round(snapped, 3).tolist(), distance, navigable)
+            islands.append(-1)
+            valid = False
+            continue
         islands.append(int(pathfinder.get_island(snapped.astype(np.float32))))
-    return len(set(islands)) == 1 and islands[0] >= 0
+    connected = valid and len(set(islands)) == 1 and islands[0] >= 0
+    if not connected:
+        _LOGGER.warning("楼梯导航点跨越多个 NavMesh 连通岛：%s", islands)
+    return connected
 
 
 __all__ = ["StairPlacement", "prepare_stair_placement",

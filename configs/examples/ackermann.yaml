@@ -57,7 +57,7 @@ navigation:
   goal: null
 
 motion:
-  # rich 使用丰富动作模板；设为 legacy 可恢复旧的直线路段与停车原地转向。
+  # rich 组合动作模板。阿克曼底盘要求每段连接都满足最小转弯半径。
   generation_profile: rich
   # 底盘运动学：差速允许低速原地调向；Ackermann 额外受最小转弯半径约束。
   model: ackermann
@@ -78,6 +78,8 @@ motion:
   linear_speed_mps: 3.0
   # 朝向调整的最大角速度（弧度/秒），相邻输出帧的 yaw 变化不会超过此上限。
   angular_speed_radps: 1.2
+  # 行进转弯的角加速度上限（弧度/秒²）。
+  max_angular_acceleration_radps2: 2.4
   # 最大线加速度（米/秒²）；控制起步和重新加速的平滑程度。
   max_acceleration_mps2: 1.0
   # 最大制动减速度（米/秒²）；越小制动距离越长。
@@ -103,7 +105,7 @@ motion:
     # 到达盲端后的等待时间（秒）。
     dead_end_pause_s: 0.5
     # 正向路段连接时尝试切向连续运动的概率；不满足几何或 NavMesh 约束时回退。
-    tangent_connector_probability: 0.70
+    tangent_connector_probability: 1.0
     # 动作路线达到最短距离前，最多尝试添加连接段的次数。
     route_extension_attempts: 40
 

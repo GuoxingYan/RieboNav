@@ -4,6 +4,8 @@ from pathlib import Path
 
 import habitat_sim as hs
 import numpy as np
+from scipy.interpolate import BPoly
+from scipy.ndimage import gaussian_filter1d
 from habitat_sim.utils.common import quat_from_angle_axis
 from src.config.loader import ROOT, load_config, resolve_path
 from src.navigation.camera_prior import (
@@ -18,8 +20,10 @@ from src.navigation.camera_prior import (
     route_within_camera_buffer,
 )
 from src.core.geometry import navmesh_agent_radius
-from src.navigation.motion import build_linear_segment, yaw_steps
+from src.navigation.motion import (DEFAULT_ANGULAR_ACCELERATION, build_linear_segment,
+                                   yaw_steps)
 from src.navigation.motion_primitives import (ACTION_TYPES, assign_batch_actions,
+                                             motion_smoothness,
                                              rich_action_fallbacks,
                                              generate_curve_action,
                                              smooth_clothoid_polyline,
@@ -77,8 +81,14 @@ def append_capture_goal(pathfinder, points, config, seed, candidate_offset=0):
     if not len(same_island):
         raise RuntimeError("丰富轨迹终点所在 NavMesh 岛没有采集轨迹点")
     distances = np.linalg.norm(same_island[:, [0, 2]] - route[-1, [0, 2]], axis=1)
-    order = np.argsort(distances)
-    rng = np.random.default_rng(int(seed) ^ 0xA11CE)
+    # 终点附近有多个采集点时，优先选前方可顺行到达的点，避免绕回几厘米。
+    score = distances
+    if config["motion"].get("smooth_navmesh_corners", True):
+        tangent = _path_endpoint_tangent(route, at_end=True)
+        direction = same_island[:, [0, 2]] - route[-1, [0, 2]]
+        alignment = (direction @ tangent) / np.maximum(distances, 1e-9)
+        score = distances + np.where(distances < 0.005, 0.0, 1.0 - alignment)
+    order = np.argsort(score, kind="stable")
     selected = None
     candidate_offset = max(0, int(candidate_offset))
     candidate_order = order[candidate_offset:min(len(order), candidate_offset + 80)]
@@ -214,13 +224,12 @@ def choose_route(pathfinder, config, navmesh_path=None):
                 and nav["min_route_length_m"] < path.geodesic_distance < nav["max_route_length_m"]
                 and route_within_camera_buffer(
                     path.points, camera_prior, nav.get("camera_trajectory_buffer_m", 0.0))):
-            # 路径几何可达不代表按当前 fps 和 try_step 投影后仍能通过每个转折点。
-            # 在接受候选前使用实际运动学模拟筛掉这种路线，批量生成时继续采样。
+            # 连续圆角和固定帧率下的弦都可能切出可行域，接受候选前复核实际运动。
             try:
-                build_motion(pathfinder, path.points, config)
+                candidate = build_motion(pathfinder, path.points, config)
+                if not frames_within_navmesh(pathfinder, candidate):
+                    raise RuntimeError("路线帧间连线离开 NavMesh")
             except RuntimeError as error:
-                if "NavMesh 投影导致轨迹无法到达路径转折点" not in str(error):
-                    raise
                 if nav["start"] is not None:
                     raise RuntimeError("配置路线无法通过 NavMesh 逐帧运动学验证") from error
                 continue
@@ -237,7 +246,6 @@ def _legacy_build_motion(pathfinder, points, config):
     max_speed = motion["linear_speed_mps"]
     acceleration = motion["max_acceleration_mps2"]
     deceleration = motion["max_deceleration_mps2"]
-    max_turn = motion["angular_speed_radps"] * dt
     points = np.asarray(points, dtype=np.float64)
     if len(points) < 2:
         raise ValueError("导航路径至少需要两个点")
@@ -252,8 +260,9 @@ def _legacy_build_motion(pathfinder, points, config):
         if distance < 1e-6:
             continue
         desired = math.atan2(-delta[0], -delta[2])
-        angle = (desired - yaw + math.pi) % (2 * math.pi) - math.pi
-        for yaw in yaw_steps(yaw, desired, motion["angular_speed_radps"], dt):
+        for yaw in yaw_steps(yaw, desired, motion["angular_speed_radps"], dt,
+                             motion.get("max_angular_acceleration_radps2",
+                                        DEFAULT_ANGULAR_ACCELERATION)):
             frames.append((position.copy(), yaw, len(frames) * dt))
         # 固定 fps 的梯形速度序列，起终速度为零，满足线加速度与制动上限。
         delta = target - position
@@ -285,13 +294,16 @@ def prepend_scheduled_in_place_rotation(frames, config):
     base_yaw = float(frames[0][1])
     initial_yaw = base_yaw - math.radians(angle_deg)
     rotation_yaws = yaw_steps(
-        initial_yaw, base_yaw, float(motion["angular_speed_radps"]), dt)
-    position = np.asarray(frames[0][0], dtype=np.float32).copy()
-    result = [(position.copy(), initial_yaw, 0.0)]
+        initial_yaw, base_yaw, float(motion["angular_speed_radps"]), dt,
+        motion.get("max_angular_acceleration_radps2", DEFAULT_ANGULAR_ACCELERATION))
+    position = np.asarray(frames[0][0], dtype=np.float64).copy()
+    # 恰好 180 度时最短转角有两个解，让前缀与后续帧使用同一圈的连续角度。
+    offset = base_yaw - rotation_yaws[-1]
+    result = [(position.copy(), initial_yaw + offset, 0.0)]
     for index, yaw in enumerate(rotation_yaws, start=1):
-        result.append((position.copy(), float(yaw), index * dt))
+        result.append((position.copy(), float(yaw + offset), index * dt))
     rotation_duration = len(rotation_yaws) * dt
-    result.extend((np.asarray(point, dtype=np.float32).copy(), float(yaw),
+    result.extend((np.asarray(point, dtype=np.float64).copy(), float(yaw),
                    float(timestamp) + rotation_duration)
                   for point, yaw, timestamp in frames[1:])
     return result
@@ -307,7 +319,7 @@ def _shortest_path(pathfinder, start, goal):
     return np.asarray(path.points, dtype=np.float64)
 
 
-def _simplify_navmesh_path(pathfinder, points, spacing_m=0.1):
+def _simplify_navmesh_path(pathfinder, points, spacing_m=0.05, obstacle_constraints=()):
     """用 NavMesh 线段可见性贪心删去冗余路径点，保留真实不可直连的转折。"""
     points = np.asarray(points, dtype=np.float64)
     if len(points) <= 2:
@@ -319,6 +331,9 @@ def _simplify_navmesh_path(pathfinder, points, spacing_m=0.1):
         selected = current + 1
         for candidate in range(len(points) - 1, current + 1, -1):
             start, end = points[current], points[candidate]
+            if len(obstacle_constraints) and not _polyline_clear_of_obstacles(
+                    [start, end], obstacle_constraints):
+                continue
             distance = float(np.linalg.norm(end[[0, 2]] - start[[0, 2]]))
             count = max(1, int(math.ceil(distance / spacing_m)))
             samples = np.linspace(start, end, count + 1)
@@ -355,78 +370,185 @@ def _polyline_clear_of_obstacles(points, obstacle_constraints):
     return True
 
 
+def _follow_ground(pathfinder, points, spacing):
+    """沿折线查询地面起伏，只平滑高程，保留拐角和首尾锚点。"""
+    samples = [points[0]]
+    for start, end in zip(points[:-1], points[1:]):
+        count = max(1, math.ceil(np.linalg.norm(end - start) / spacing))
+        samples.extend(np.linspace(start, end, count + 1)[1:])
+    result = np.asarray(samples, dtype=np.float64)
+    snapped = np.asarray([pathfinder.snap_point(p.astype(np.float32)) for p in result])
+    if (not np.isfinite(snapped).all()
+            or np.any(np.abs(snapped[:, 1] - result[:, 1]) > 0.25)):
+        raise RuntimeError("连接段无法连续贴合 NavMesh 地面")
+    heights = snapped[:, 1].astype(np.float64)
+    smooth = gaussian_filter1d(heights, 0.20 / spacing, mode="nearest")
+    result[1:-1, 1] = np.clip(smooth, heights - 0.07, heights + 0.07)[1:-1]
+    return result
+
+
+def _inset_boundary_corners(pathfinder, points, constraints):
+    """对紧贴边界的折点沿外角平分线留出圆角余量，保持两端和开阔区域不变。"""
+    result = points.copy()
+    for index in range(1, len(points) - 1):
+        corner = points[index - 1:index + 2]
+        legs = np.diff(corner[:, [0, 2]], axis=0)
+        lengths = np.linalg.norm(legs, axis=1)
+        if min(lengths) < 0.1:
+            continue
+        outward = legs[0] / lengths[0] - legs[1] / lengths[1]
+        bend = np.linalg.norm(outward)
+        if bend < 0.025 or bend > 1.98:
+            continue
+        shift = np.zeros(3)
+        shift[[0, 2]] = outward / bend * min(0.08, 0.15 * min(lengths))
+        inside = corner[1] - shift
+        if (pathfinder.is_navigable(inside.astype(np.float32), 0.15)
+                and _polyline_clear_of_obstacles([inside], constraints)):
+            continue
+        candidate = corner[1] + shift
+        if (pathfinder.is_navigable(candidate.astype(np.float32), 0.15)
+                and _polyline_clear_of_obstacles(
+                    [result[index - 1], candidate, corner[2]], constraints)):
+            result[index] = candidate
+    return result
+
+
+def _fit_navmesh_corner(corner, radius, spacing, minimum_radius):
+    """标准过渡放不下时，仅在最小半径尝试短缓和段，保留两端零曲率。"""
+    try:
+        return smooth_clothoid_polyline(corner, radius, spacing, minimum_corner_angle_rad=0.025)
+    except RuntimeError:
+        if radius != minimum_radius:
+            raise
+        return smooth_clothoid_polyline(corner, radius, min(spacing, 0.01),
+                                        minimum_corner_angle_rad=0.025, ramp_scale=0.5)
+
+
 def _smooth_navmesh_connector(pathfinder, points, config,
-                              obstacle_constraints=None):
-    """逐个平滑连接路线拐角，局部失败时保留原转角并复核整条路线。"""
+                              obstacle_constraints=None, *, simplify=True, follow_ground=False):
+    """逐角选择可通行的缓和曲线，空间不足时只保留该处原折点。"""
     motion = config["motion"]
     original = np.asarray(points, dtype=np.float64)
-    simplified = _simplify_navmesh_path(pathfinder, points)
-    constraints = (obstacle_constraints if obstacle_constraints is not None else [])
+    constraints = obstacle_constraints if obstacle_constraints is not None else []
+    simplified = (_simplify_navmesh_path(pathfinder, points, obstacle_constraints=constraints)
+                  if simplify else original)
     if not _polyline_clear_of_obstacles(simplified, constraints):
         return original
-    if not motion.get("smooth_navmesh_corners", True):
-        return simplified
-    if len(simplified) < 3:
+    if not motion.get("smooth_navmesh_corners", True) or len(simplified) < 3:
         return simplified
 
+    unmodified = simplified
+    simplified = _inset_boundary_corners(pathfinder, simplified, constraints)
     radius = float(motion.get("minimum_turn_radius_m", 0.3))
     spacing = float(motion.get("curve_sample_spacing_m", 0.05))
-    accepted_corners = []
-    previous_trim_out = 0.0
-    for index in range(1, len(simplified) - 1):
-        original_corner = simplified[index - 1:index + 2]
-        try:
-            candidate = smooth_clothoid_polyline(
-                original_corner, radius, spacing)
-        except (RuntimeError, ValueError, np.linalg.LinAlgError):
-            accepted_corners.append(None)
-            previous_trim_out = 0.0
-            continue
-
-        if (len(candidate) <= 3
-                and np.allclose(candidate, original_corner, atol=1e-8)):
-            accepted_corners.append(None)
-            previous_trim_out = 0.0
-            continue
-        if (not _validate_rich_path(pathfinder, candidate, None, config)
-                or not _polyline_clear_of_obstacles(candidate, constraints)):
-            accepted_corners.append(None)
-            previous_trim_out = 0.0
-            continue
-
-        incoming = original_corner[1, [0, 2]] - original_corner[0, [0, 2]]
-        outgoing = original_corner[2, [0, 2]] - original_corner[1, [0, 2]]
-        incoming_length = float(np.linalg.norm(incoming))
-        outgoing_length = float(np.linalg.norm(outgoing))
-        incoming /= incoming_length
-        outgoing /= outgoing_length
-        trim_in = max(0.0, incoming_length - float(np.dot(
-            candidate[1, [0, 2]] - original_corner[0, [0, 2]], incoming)) + spacing)
-        trim_out = max(0.0, float(np.dot(
-            candidate[-2, [0, 2]] - original_corner[1, [0, 2]], outgoing)) + spacing)
-        if trim_in + previous_trim_out > incoming_length - 2.0 * spacing:
-            accepted_corners.append(None)
-            previous_trim_out = 0.0
-            continue
-        if trim_out > outgoing_length - 2.0 * spacing:
-            accepted_corners.append(None)
-            previous_trim_out = 0.0
-            continue
-        accepted_corners.append((candidate, trim_in, trim_out))
-        previous_trim_out = trim_out
-
+    # 有空间时优先让机器人以巡航速度转过缓弯，窄处再逐步退至底盘最小半径。
+    cruise_radius = float(motion.get("linear_speed_mps", 1.0))**2 / float(
+        motion.get("max_lateral_acceleration_mps2", 1.0))
+    preferred = max(radius, min(1.5, cruise_radius))
+    radii = sorted({preferred, (preferred + radius) / 2, radius}, reverse=True)
     result = [simplified[0].copy()]
-    for index, corner in enumerate(accepted_corners, start=1):
-        if corner is None:
-            result.append(simplified[index].copy())
+    previous_trim = 0.0
+    for index in range(1, len(simplified) - 1):
+        corner = simplified[index - 1:index + 2]
+        incoming = np.linalg.norm(corner[1, [0, 2]] - corner[0, [0, 2]])
+        outgoing = np.linalg.norm(corner[2, [0, 2]] - corner[1, [0, 2]])
+        # 短公共边也要给下一个圆角预留最小半径所需的切线长度。
+        reserve = 0.
+        if index + 2 < len(simplified) and len(radii) > 1:
+            try:
+                following = _fit_navmesh_corner(simplified[index:index + 3], radius, spacing, radius)
+            except (RuntimeError, ValueError, np.linalg.LinAlgError):
+                following = ()
+            if len(following) > 3:
+                reserve = np.linalg.norm(following[1, [0, 2]] - corner[2, [0, 2]])
+        accepted = None
+        for candidate_radius in radii:
+            try:
+                candidate = _fit_navmesh_corner(corner, candidate_radius, spacing, radius)
+            except (RuntimeError, ValueError, np.linalg.LinAlgError):
+                continue
+            if len(candidate) <= 3:
+                break
+            trim = np.linalg.norm(candidate[1, [0, 2]] - corner[1, [0, 2]])
+            # 相邻圆角已经各自含有完整的零曲率端点，公共直段只需防重合。
+            # 统一按里程重采样，无需在此额外保留两个固定采样间距。
+            if previous_trim + trim > incoming - min(0.01, spacing):
+                continue
+            if (not _polyline_clear_of_obstacles(candidate, constraints)
+                    or not _validate_rich_path(pathfinder, candidate[1:-1], None, config,
+                                               spacing_m=min(0.01, spacing))):
+                continue
+            exit_trim = np.linalg.norm(candidate[-2, [0, 2]] - corner[1, [0, 2]])
+            # 若两个最小弯都放不下，仍保留当前可行圆角，不丢掉整段平滑结果。
+            if accepted is None:
+                accepted = candidate
+            if exit_trim + reserve <= outgoing - min(0.01, spacing):
+                accepted = candidate
+                break
+        if accepted is None:
+            result.append(corner[1].copy())
+            previous_trim = 0.0
         else:
-            result.extend(corner[0][1:-1])
+            result.extend(accepted[1:-1])
+            previous_trim = np.linalg.norm(accepted[-2, [0, 2]] - corner[1, [0, 2]])
     result.append(simplified[-1].copy())
     smoothed = np.asarray(result, dtype=np.float64)
-    if (not _validate_rich_path(pathfinder, smoothed, None, config)
+    checked = smoothed
+    if follow_ground or motion.get("generation_profile") == "legacy":
+        checked = _follow_ground(pathfinder, smoothed, min(0.05, spacing))
+    if (not _validate_rich_path(pathfinder, checked, None, config)
             or not _polyline_clear_of_obstacles(smoothed, constraints)):
-        return simplified
-    return smoothed
+        return unmodified
+    return checked if follow_ground else smoothed
+
+
+def _junction_anchor(pathfinder, route, index, direction, constraints, config):
+    """从接缝向外找一段同向直道，为圆角留出实际距离，不跨越既有弯道或折返点。"""
+    radius = float(config["motion"].get("minimum_turn_radius_m", 0.3))
+    reach = max(1.5, 2. * radius)
+    end, tangent = index, None
+    while 0 <= end + direction < len(route):
+        delta = route[end + direction, [0, 2]] - route[end, [0, 2]]
+        length = np.linalg.norm(delta)
+        if length > 1e-6:
+            if tangent is None:
+                tangent = delta / length
+            elif tangent @ (delta / length) < math.cos(math.radians(3.)):
+                break
+        end += direction
+        if np.linalg.norm(route[end] - route[index]) >= reach:
+            break
+    if abs(end - index) > 1:
+        chord = route[[index, end]]
+        if (not _polyline_clear_of_obstacles(chord, constraints)
+                or not _validate_rich_path(pathfinder, chord, None, config)):
+            return index + direction
+    return end
+
+
+def smooth_obstacle_detour(pathfinder, original, detour, constraints, config):
+    """仅简化 A* 改写的局部路径，并把两个接缝一起圆滑，保留原曲线和折返点。"""
+    if not config["motion"].get("smooth_navmesh_corners", True):
+        return detour
+    n = min(len(original), len(detour))
+    prefix = 0
+    while prefix < n and np.array_equal(original[prefix], detour[prefix]):
+        prefix += 1
+    if prefix == len(detour):
+        return detour
+    suffix = 0
+    while suffix < n - prefix and np.array_equal(original[-1 - suffix], detour[-1 - suffix]):
+        suffix += 1
+    first = max(0, prefix - 1)
+    last = min(len(detour), len(detour) - suffix + 1)
+    segment = _simplify_navmesh_path(pathfinder, detour[first:last], 0.05, constraints)
+    left = _junction_anchor(pathfinder, detour, first, -1, constraints, config)
+    right = _junction_anchor(pathfinder, detour, last - 1, 1, constraints, config)
+    window = np.vstack((detour[[left]] if left < first else detour[:0], segment,
+                        detour[[right]] if right >= last else detour[:0]))
+    window = _smooth_navmesh_connector(pathfinder, window, config, constraints, simplify=False)
+    return np.vstack((detour[:left], window, detour[right + 1:])).astype(np.float32)
 
 
 def _path_endpoint_tangent(points, at_end):
@@ -459,6 +581,39 @@ def _maximum_discrete_curvature(points):
     return float(curvature.max(initial=0.0))
 
 
+def _direct_blend(pathfinder, start, end, tangent, exit_tangent, prior, config):
+    """短接缝优先用端点曲率为零的五次 Hermite 曲线，拒绝折返、越界和过紧的弯。"""
+    motion = config["motion"]
+    chord = end[[0, 2]] - start[[0, 2]]
+    length = np.linalg.norm(chord)
+    if length < 1e-5 or length > 8.0:
+        return None
+    direction = chord / length
+    exit_tangent = direction if exit_tangent is None else exit_tangent
+    if min(tangent @ direction, exit_tangent @ direction) < 0:
+        return None
+    spacing = min(0.05, motion.get("curve_sample_spacing_m", 0.05))
+    radius = motion.get("minimum_turn_radius_m", 1.0)
+    count = max(12, math.ceil(1.5 * length / spacing))
+    knots = np.linspace(0., 1., count + 1)
+    zero = np.zeros(2)
+    for scale in (1., 1.5, 0.7):
+        curve = BPoly.from_derivatives([0., 1.], [
+            [start[[0, 2]], scale * length * tangent, zero],
+            [end[[0, 2]], scale * length * exit_tangent, zero]])
+        velocity = curve(knots, 1)
+        accel = curve(knots, 2)
+        curvature = np.abs(velocity[:, 0] * accel[:, 1] - velocity[:, 1] * accel[:, 0])
+        if (np.min(velocity @ direction) < -1e-8
+                or np.any(curvature * radius > np.linalg.norm(velocity, axis=1)**3)):
+            continue
+        points = np.linspace(start, end, count + 1)
+        points[:, [0, 2]] = curve(knots)
+        if _validate_rich_path(pathfinder, points, prior, config):
+            return points
+    return None
+
+
 def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
                            island, camera_prior, config):
     """开关启用时尝试构造切向平滑连接，并拒绝越出 NavMesh 的曲线。"""
@@ -466,12 +621,16 @@ def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
         return None
     start = np.asarray(start, dtype=np.float64)
     end = np.asarray(end, dtype=np.float64)
-    start_tangent = np.asarray(start_tangent, dtype=np.float64)
+    start_tangent = np.array(start_tangent, dtype=np.float64)
     start_tangent /= max(float(np.linalg.norm(start_tangent)), 1e-12)
     if end_tangent is not None:
-        end_tangent = np.asarray(end_tangent, dtype=np.float64)
+        end_tangent = np.array(end_tangent, dtype=np.float64)
         end_tangent /= max(float(np.linalg.norm(end_tangent)), 1e-12)
 
+    direct = _direct_blend(pathfinder, start, end, start_tangent, end_tangent,
+                           camera_prior, config)
+    if direct is not None:
+        return direct
     motion = config["motion"]
     spacing = float(motion.get("curve_sample_spacing_m", 0.05))
     radius = float(motion.get("minimum_turn_radius_m", 1.0))
@@ -510,6 +669,8 @@ def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
                 pathfinder, _shortest_path(
                     pathfinder, start_stub,
                     end_stub if end_stub is not None else end))
+            # 只内移中间折点，保持两端用于匹配动作切线的引导段。
+            middle = _inset_boundary_corners(pathfinder, middle, [])
             pieces = [start, start_stub, *middle[1:]]
             if end_stub is not None:
                 pieces.extend((end_stub, end))
@@ -518,7 +679,9 @@ def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
                 if np.linalg.norm(point - candidate[-1]) > 1e-5:
                     candidate.append(point)
             candidate = smooth_clothoid_polyline(
-                np.asarray(candidate), radius, spacing)
+                np.asarray(candidate), radius, min(0.015, spacing),
+                minimum_corner_angle_rad=0.025)
+            candidate = _follow_ground(pathfinder, candidate, min(0.05, spacing))
         except (RuntimeError, ValueError, np.linalg.LinAlgError):
             continue
 
@@ -529,11 +692,11 @@ def _try_tangent_connector(pathfinder, start, end, start_tangent, end_tangent,
             continue
         try:
             actual_start_tangent = _path_endpoint_tangent(candidate, at_end=False)
-            if np.dot(actual_start_tangent, start_tangent) < math.cos(math.radians(8.0)):
+            if np.dot(actual_start_tangent, start_tangent) < math.cos(math.radians(1.0)):
                 continue
             if end_tangent is not None:
                 actual_end_tangent = _path_endpoint_tangent(candidate, at_end=True)
-                if np.dot(actual_end_tangent, end_tangent) < math.cos(math.radians(8.0)):
+                if np.dot(actual_end_tangent, end_tangent) < math.cos(math.radians(1.0)):
                     continue
         except RuntimeError:
             continue
@@ -569,7 +732,7 @@ def _path_length(points):
     return float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
 
 
-def _validate_rich_path(pathfinder, points, camera_prior, config):
+def _validate_rich_path(pathfinder, points, camera_prior, config, spacing_m=0.05):
     """对稠密曲线路径逐点和逐段检查 NavMesh、连通岛与采集轨迹缓冲。"""
     nav = config["navigation"]
     island = int(pathfinder.get_island(points[0]))
@@ -577,7 +740,7 @@ def _validate_rich_path(pathfinder, points, camera_prior, config):
         return False
     for start, end in zip(points[:-1], points[1:]):
         horizontal_length = float(np.linalg.norm(end[[0, 2]] - start[[0, 2]]))
-        count = max(1, int(math.ceil(horizontal_length / 0.05)))
+        count = max(1, int(math.ceil(horizontal_length / spacing_m)))
         samples = np.linspace(start, end, count + 1)
         for point in samples:
             point32 = point.astype(np.float32)
@@ -658,16 +821,15 @@ def _sample_dead_end(pathfinder, rng, island, config, camera_prior,
         raise RuntimeError("盲端超出 cameras.json 轨迹缓冲区")
     outbound = np.asarray([start, last_valid], dtype=np.float64)
     return [{"points": outbound, "reverse": False},
-            {"points": outbound[::-1].copy(), "reverse": True}], yaw
+            {"points": outbound[::-1].copy(), "reverse": True}]
 
 
 def _sample_action_segment(pathfinder, action, rng, island, scale,
                            camera_prior, config, anchor_candidates=None):
     """按动作类型在指定 NavMesh 连通岛生成并验证一个动作模板。"""
     if action == "dead_end_reverse":
-        operations, _ = _sample_dead_end(
+        return _sample_dead_end(
             pathfinder, rng, island, config, camera_prior, anchor_candidates)
-        return operations, [{"type": action}]
 
     settings = config["motion"].get("actions", {})
     start = (choose_weighted_camera_candidate(anchor_candidates, rng)
@@ -681,24 +843,24 @@ def _sample_action_segment(pathfinder, action, rng, island, scale,
         angle = float(settings.get("s_curve_angle_deg", 55.0)) * math.pi / 180.0 * scale
     else:
         angle = float(settings.get("tangent_curve_angle_deg", 70.0)) * math.pi / 180.0 * scale
-    segment = generate_curve_action(start, yaw, action, radius, angle,
-                                    float(config["motion"].get(
-                                        "curve_sample_spacing_m", 0.05)))
-    projected = []
-    for point in segment:
-        snapped = np.asarray(pathfinder.snap_point(point.astype(np.float32)),
-                             dtype=np.float64)
-        if (not np.isfinite(snapped).all()
-                or np.linalg.norm(snapped[[0, 2]] - point[[0, 2]]) > 0.15
-                or pathfinder.get_island(snapped) != island):
-            raise RuntimeError(f"{action} 曲线无法连续吸附到 NavMesh")
-        projected.append(snapped)
-    segment = np.asarray(projected, dtype=np.float64)
-    if not _validate_rich_path(pathfinder, segment, camera_prior, config):
-        raise RuntimeError(f"{action} 曲线未通过 NavMesh/轨迹缓冲验证")
-    frames = time_parameterize_path(segment, config)
-    events = [{"type": action, "start_frame": 0, "end_frame": len(frames) - 1}]
-    return [{"points": segment, "reverse": False}], events
+    spacing = float(config["motion"].get("curve_sample_spacing_m", 0.05))
+    # 靠墙时只绕采集起点微调整段曲线的方位。逐点水平吸附会把连续弧线压成锯齿。
+    for adjustment in (0., -3., 3., -6., 6., -12., 12.):
+        segment = generate_curve_action(start, yaw + math.radians(adjustment),
+                                        action, radius, angle, spacing)
+        projected = np.asarray([pathfinder.snap_point(p) for p in segment.astype(np.float32)],
+                               dtype=np.float64)
+        if not np.isfinite(projected).all():
+            continue
+        shift = np.linalg.norm((projected - segment)[:, [0, 2]], axis=1).max()
+        if adjustment == 0. and shift > 0.15:
+            break
+        if shift > 1e-3 or pathfinder.get_island(projected[0]) != island:
+            continue
+        projected[:, [0, 2]] = segment[:, [0, 2]]
+        if _validate_rich_path(pathfinder, projected, camera_prior, config):
+            return [{"points": projected, "reverse": False}]
+    raise RuntimeError(f"{action} 曲线无法保持原形并通过 NavMesh/采集范围检查")
 
 
 def _connect_segments(pathfinder, action_operations, rng, island, config):
@@ -707,7 +869,7 @@ def _connect_segments(pathfinder, action_operations, rng, island, config):
     minimum = float(motion.get("min_generated_route_length_m", 50.0))
     maximum = float(motion.get("max_generated_route_length_m", 100.0))
     settings = motion.get("actions", {})
-    tangent_probability = float(settings.get("tangent_connector_probability", 0.35))
+    tangent_probability = float(settings.get("tangent_connector_probability", 1.0))
     operations = []
     for group in action_operations:
         for operation in group:
@@ -787,74 +949,132 @@ def _connect_segments(pathfinder, action_operations, rng, island, config):
 
 
 def _build_operation_frames(operations, config):
-    """按动作段分别时间参数化并保持停启处朝向连续、倒车时车头朝向不变。"""
+    """连续段共用里程时钟，换向时保留车头、制动和暂停，并按最终帧映射事件。"""
     motion = config["motion"]
-    frames = []
-    motion_events = []
-    route_points = []
-    current_time = 0.0
-    current_yaw = None
+    fps = float(motion["fps"])
+    frames, motion_events, route_points = [], [], []
     for operation in operations:
         points = np.asarray(operation["points"], dtype=np.float64)
-        if len(points) < 2:
+        if len(points) < 2 or _path_length(points) < 1e-8:
             continue
-        segment_frames = time_parameterize_path(
-            points, config, reverse=bool(operation.get("reverse", False)))
-        if current_yaw is None:
-            frames.extend(segment_frames)
-            current_time = float(frames[-1][2])
-            segment_anchor = 0
-        else:
-            start_yaw = float(segment_frames[0][1])
-            angle = abs((start_yaw - current_yaw + math.pi) % (2 * math.pi) - math.pi)
-            if angle > math.radians(3.0):
+        reverse = bool(operation.get("reverse", False))
+        segment = time_parameterize_path(points, config, reverse=reverse)
+        offset = 0.0
+        if frames:
+            position, yaw, _ = frames[-1]
+            if np.linalg.norm(position - points[0]) > 1e-4:
+                raise RuntimeError("相邻运动段端点未连接")
+            start_yaw = segment[0][1]
+            offset = round((yaw - start_yaw) / (2 * math.pi)) * 2 * math.pi
+            angle = start_yaw + offset - yaw
+            if abs(angle) > 1e-5:
                 if motion.get("model", "differential_drive") == "ackermann":
                     raise RuntimeError("Ackermann 底盘无法在原地完成连接段朝向调整")
-                turn_frames = yaw_steps(current_yaw, start_yaw,
-                                        float(motion["angular_speed_radps"]),
-                                        1.0 / float(motion["fps"]))
-                for yaw in turn_frames:
-                    current_time += 1.0 / float(motion["fps"])
-                    frames.append((frames[-1][0].copy(), float(yaw), current_time))
-            elif operation.get("reverse", False):
-                for _ in range(int(round(float(motion.get("actions", {}).get(
-                        "dead_end_pause_s", 0.5)) * float(motion["fps"])))):
-                    current_time += 1.0 / float(motion["fps"])
-                    frames.append((frames[-1][0].copy(), current_yaw, current_time))
-            segment_anchor = len(frames) - 1
-            frames.extend((frame[0], frame[1], frame[2] + current_time)
-                          for frame in segment_frames[1:])
-            current_time = float(frames[-1][2])
-        if not route_points:
-            route_points.extend(points)
-        elif np.linalg.norm(route_points[-1] - points[0]) > 1e-5:
-            route_points.extend(points)
-        else:
-            route_points.extend(points[1:])
-        for event in operation.get("events", []):
-            positions = np.asarray([frame[0][[0, 2]] for frame in frames], dtype=np.float64)
-            local_positions = positions[segment_anchor:]
-            local_progress = np.concatenate(([0.0], np.cumsum(
-                np.linalg.norm(np.diff(local_positions, axis=0), axis=1))))
-            event_start_frame = segment_anchor + int(np.argmin(np.abs(
-                local_progress - event["start_distance_m"])))
-            event_end_frame = segment_anchor + int(np.argmin(np.abs(
-                local_progress - event["end_distance_m"])))
-            motion_events.append({"type": event["type"],
-                                  "start_frame": event_start_frame,
-                                  "end_frame": max(event_start_frame + 1,
-                                                   event_end_frame)})
-        if operation.get("type") == "dead_end_reverse":
-            motion_events.append({"type": "dead_end_reverse",
-                                  "start_frame": segment_anchor,
+                for heading in yaw_steps(
+                        yaw, start_yaw, motion["angular_speed_radps"], 1.0 / fps,
+                        motion.get("max_angular_acceleration_radps2",
+                                   DEFAULT_ANGULAR_ACCELERATION)):
+                    frames.append((position.copy(), heading, len(frames) / fps))
+                # 正好掉头时转向器可能选中等价的另一侧 π。
+                offset = frames[-1][1] - start_yaw
+            if reverse and operation.get("pause_before", True):
+                pause = motion.get("actions", {}).get("dead_end_pause_s", 0.5)
+                for _ in range(round(pause * fps)):
+                    frames.append((position.copy(), frames[-1][1], len(frames) / fps))
+        anchor = max(0, len(frames) - 1)
+        for position, yaw, _ in segment[1 if frames else 0:]:
+            frames.append((position, yaw + offset, len(frames) / fps))
+        route_points.extend(points[1:] if route_points else points)
+        if operation.get("events"):
+            # 事件距离和连接长度都用三维弧长，避免坡道后逐渐错帧。
+            positions = np.asarray([frame[0] for frame in segment])
+            progress = np.r_[0., np.cumsum(np.linalg.norm(np.diff(positions, axis=0), axis=1))]
+            for event in operation["events"]:
+                start = int(np.argmin(np.abs(progress - event["start_distance_m"])))
+                end = int(np.argmin(np.abs(progress - event["end_distance_m"])))
+                start = min(start, len(segment) - 2)
+                motion_events.append({"type": event["type"], "start_frame": anchor + start,
+                                      "end_frame": anchor + max(start + 1, end)})
+        if reverse:
+            motion_events.append({"type": "dead_end_reverse", "start_frame": anchor,
                                   "end_frame": len(frames) - 1})
-        current_yaw = float(frames[-1][1])
     if len(frames) < 2:
         raise RuntimeError("运动操作未生成足够帧")
     return np.asarray(route_points, dtype=np.float64), frames, motion_events
 
 
-def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
+def _blend_capture_tail(pathfinder, previous, goal, prior, config):
+    """只回溯末尾无动作的连接路，预留滚动转向空间，禁止截断动作或倒车。"""
+    if previous.get("reverse") or previous.get("type") not in ("continuous_forward", "connector"):
+        return None
+    points = np.asarray(previous["points"])
+    stations = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    protected = max((event["end_distance_m"] for event in previous.get("events", [])),
+                    default=0.0)
+    radius = float(config["motion"].get("minimum_turn_radius_m", 1.0))
+    for lookback in (max(1.5, 2 * radius), max(3.0, 3 * radius), 0.0):
+        cut = max(protected + 0.05, stations[-1] - lookback)
+        if cut >= stations[-1]:
+            prefix = points
+        else:
+            start = np.array([np.interp(cut, stations, axis) for axis in points.T])
+            prefix = np.vstack((points[stations < cut], start))
+        arc = _direct_blend(pathfinder, prefix[-1], goal,
+                            _path_endpoint_tangent(prefix, True), None, prior, config)
+        if arc is not None:
+            return _merge_forward_operations({**previous, "points": prefix}, arc), arc
+    return None
+
+
+def _attach_capture_goal(pathfinder, operations, config, points, frames, events, diagnostics):
+    """追加采集终点时保留原操作方向和事件，优先沿末段切线连续驶入。"""
+    motion = config["motion"]
+    length_limit = float(motion.get("max_generated_route_length_m", 100.0))
+    attempts = max(1, int(motion.get("actions", {}).get("capture_goal_attempts", 8)))
+    failures = []
+    previous = operations[-1]
+    prior = load_camera_trajectory(config)
+    for index in range(attempts):
+        diagnostics["capture_goal_connector_attempts"] = index + 1
+        try:
+            _, connector = append_capture_goal(
+                pathfinder, points, config, config["navigation"]["seed"], index)
+            if not len(connector):
+                diagnostics["capture_goal_connector_length_m"] = 0.0
+                return points, frames, events
+            smooth = motion.get("smooth_navmesh_corners", True)
+            blend = (_blend_capture_tail(pathfinder, previous, connector[-1], prior, config)
+                     if smooth else None)
+            if blend is not None:
+                final, connector = blend
+                extended = [*operations[:-1], final]
+            else:
+                if smooth and _path_length(connector) < 1.0:
+                    raise RuntimeError("短终点接缝无法连续驶入，改选其他采集点")
+                extended = [*operations, {"points": connector, "type": "connector"}]
+            route, updated, aligned = _build_operation_frames(extended, config)
+            distance = _path_length(np.asarray([frame[0] for frame in updated]))
+            if (not float(motion.get("min_generated_route_length_m", 50.0)) <= distance <= length_limit
+                    or not frames_within_navmesh(pathfinder, updated)):
+                raise RuntimeError("采集终点连接超出长度限制或离开 NavMesh")
+            if not route_within_camera_buffer(
+                    np.asarray([frame[0] for frame in updated]), prior,
+                    config["navigation"].get("camera_trajectory_buffer_m", 0.0)):
+                raise RuntimeError("终点连接离开采集轨迹缓冲区")
+            diagnostics.update(capture_goal_connector_length_m=_path_length(connector),
+                               cumulative_distance_m=distance,
+                               tangent_connector_count=sum(
+                                   op.get("tangent_connector_count", 0) for op in extended))
+            return route, updated, aligned
+        except RuntimeError as error:
+            failures.append({"candidate_offset": index, "error": str(error)})
+    diagnostics.update(capture_goal_connector_fallback=True,
+                       capture_goal_connector_failures=failures)
+    return points, frames, events
+
+
+def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1, *,
+                      capture_goal=False, select_junctions=True):
     """排程动作模板、构造长距离连接路线并输出可复现的运动与诊断记录。"""
     nav = config["navigation"]
     motion = config["motion"]
@@ -904,13 +1124,15 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
     attempts_per_scale = int(generation.get("action_attempts_per_scale", 20))
     for action_plan in action_plans:
       for scale in scale_factors:
+        best = None
+        feasible = 0
         for _ in range(attempts_per_scale):
             diagnostics["attempts"] += 1
             island = int(rng.choice(islands))
-            action_operations, event_records = [], []
+            action_operations = []
             try:
                 for action in action_plan["actions"]:
-                    operations, events = _sample_action_segment(
+                    operations = _sample_action_segment(
                         pathfinder, action, rng, island, scale,
                         camera_prior, config, anchor_candidates.get(island))
                     for operation in operations:
@@ -925,7 +1147,6 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                                                    camera_prior, config):
                             raise RuntimeError(f"{action} 操作未通过 NavMesh/先验验证")
                     action_operations.append(operations)
-                    event_records.extend(events)
                 operations = _connect_segments(pathfinder, action_operations,
                                                rng, island, config)
                 points, frames, motion_events = _build_operation_frames(operations, config)
@@ -945,8 +1166,8 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                 maximum = float(motion.get("max_generated_route_length_m", 100.0))
                 if not minimum <= actual_length <= maximum:
                     raise RuntimeError("时间参数化后的实际逐帧路程超出目标范围")
-                diagnostics.update({"actions": event_records,
-                                    "action_types": action_plan["actions"],
+                candidate = dict(diagnostics)
+                candidate.update({"action_types": action_plan["actions"],
                                     "actual_composition": action_plan["composition"],
                                     "action_scale": scale,
                                     "cumulative_distance_m": actual_length,
@@ -954,26 +1175,76 @@ def build_rich_motion(pathfinder, config, batch_index=0, batch_size=1):
                                     "tangent_connector_count": sum(
                                         int(operation.get("tangent_connector_count", 0))
                                         for operation in operations)})
-                diagnostics["motion_events"] = motion_events
-                return points.astype(np.float32), island, frames, diagnostics
+                if capture_goal:
+                    points, frames, motion_events = _attach_capture_goal(
+                        pathfinder, operations, config, points, frames, motion_events, candidate)
+                candidate["motion_events"] = motion_events
+                candidate["actions"] = [dict(event) for event in motion_events]
+                # 同一动作和尺度下优先选连续的接缝。每次停转还需要制动和重新起步，
+                # 将二者按巡航速度折算为额外时间，避免单看角度而选中频繁停车的路线。
+                stats = motion_smoothness(frames, float(motion["fps"]))
+                restart = 0.5 * motion["linear_speed_mps"] * (
+                    1. / motion["max_acceleration_mps2"] + 1. / motion["max_deceleration_mps2"])
+                cost = stats["in_place_turn_duration_s"] + restart * stats["in_place_turn_count"]
+                feasible += 1
+                if best is None or cost < best[0]:
+                    best = (cost, points, island, frames, candidate)
+                # 连续通过就结束。仍要停车时继续使用当前动作和尺度剩余的采样次数。
+                if (not select_junctions or cost == 0.
+                        or not motion.get("smooth_navmesh_corners", True)):
+                    break
             except RuntimeError as error:
                 reason = str(error)
                 diagnostics["last_error"] = reason
                 rejection_reasons = diagnostics["rejection_reasons"]
                 rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
                 continue
+        if best is not None:
+            _, points, island, frames, candidate = best
+            candidate.update(attempts=diagnostics["attempts"], feasible_candidates=feasible)
+            return points.astype(np.float32), island, frames, candidate
     raise RuntimeError(
         f"丰富运动路线在原计划及 {len(action_plans) - 1} 个备选计划中仍不可行："
         f"{diagnostics.get('last_error', 'unknown')}；原动作={requested_action_plan['actions']}")
 
 
-def build_motion(pathfinder, points, config, obstacle_constraints=None):
-    """为旧式 NavMesh 折线路线按配置平滑拐角，再生成逐帧运动。"""
-    motion = config.get("motion", {})
-    if (motion.get("generation_profile", "rich") == "legacy"
-            and motion.get("smooth_navmesh_corners", True)):
-        points = _smooth_navmesh_connector(
-            pathfinder, points, config, obstacle_constraints)
-    if motion.get("generation_profile", "rich") == "legacy":
+def build_motion(pathfinder, points, config, obstacle_constraints=None, *,
+                 preserve_shape=False, reverse_span=None, reverse_events=None):
+    """连续计时曲线，有倒车模板时保留成对折返点和真实退行区间。"""
+    motion = config["motion"]
+    legacy = motion.get("generation_profile", "rich") == "legacy"
+    if legacy and not motion.get("smooth_navmesh_corners", True):
         return _legacy_build_motion(pathfinder, points, config)
-    return time_parameterize_path(points, config)
+    if legacy and not preserve_shape:
+        points = _smooth_navmesh_connector(pathfinder, points, config, obstacle_constraints)
+    points = np.asarray(points, dtype=np.float64)
+    steps = np.diff(points[:, [0, 2]], axis=0)
+    keep = np.r_[True, np.linalg.norm(steps, axis=1) > 1e-6]
+    points = points[keep]
+    steps = np.diff(points[:, [0, 2]], axis=0)
+    turns = np.abs(np.diff(np.unwrap(np.arctan2(steps[:, 0], steps[:, 1]))))
+    # 已通过几何验证的连续小弧段不拆分；残留尖角避免原地瞬时改变朝向。
+    pivots = np.flatnonzero(turns > math.radians(20)) + 1
+    if motion.get("model", "differential_drive") == "ackermann":
+        pivots = np.empty(0, dtype=int)
+    reverse_start = reverse_end = -1
+    if reverse_span is not None:
+        # 规划器给出盲端和退行终点的原始索引，去除重合点后同步平移。
+        reverse_start, reverse_end = (np.cumsum(keep) - 1)[list(reverse_span)]
+        if not 0 < reverse_start < reverse_end < len(points):
+            raise RuntimeError("倒车区间与绕行轨迹不匹配")
+        pivots = np.r_[pivots, reverse_start, reverse_end]
+    boundaries = np.unique(np.r_[0, pivots, len(points) - 1])
+    operations = []
+    for start, end in zip(boundaries[:-1], boundaries[1:]):
+        reverse = reverse_start <= start < reverse_end
+        section = points[start:end + 1]
+        if legacy:
+            section = _follow_ground(pathfinder, section, min(
+                0.05, motion.get("curve_sample_spacing_m", 0.05)))
+        operations.append({"points": section, "reverse": reverse,
+                           "pause_before": start == reverse_start})
+    _, frames, events = _build_operation_frames(operations, config)
+    if reverse_events is not None and events:
+        reverse_events.append({**events[0], "end_frame": events[-1]["end_frame"]})
+    return frames
