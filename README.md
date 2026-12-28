@@ -168,6 +168,7 @@ PYTHONPATH=. python scripts/obstacles/run_pedestrian_crossing_batch.py \
 
 ## 相关文档
 
+- [中文视觉语言导航数据执行计划](docs/vln-data-plan.md)与[开源方案调研](docs/vln-open-source.md)说明拟议的中文路线指令、第一视角对齐、短时轨迹预测和盲走验收方式。
 - [部署与运行说明](docs/deployment.md)：环境、场景准备、常用运行方式和输出内容。
 - [静态障碍导航场景](docs/navigation-scenarios.md)：障碍场景类型、窄路分类与标签。
 - [楼梯逐级往返](docs/navigation-scenarios.md#楼梯逐级往返)：楼梯资产校准、场景 NavMesh 缓存与往返路线配置。
