@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.vln.dataset import verify_timeline
-from src.vln.collection import write_collection
+from src.vln.collection import check_split, write_collection
 from src.vln.generation import _resolve_asset, _stage, for_scene, read_config
 from src.vln.labels import frame_motion, instruction_variants, windows
 from src.vln.loader import iter_samples, policy_input
@@ -65,6 +65,49 @@ class RoadLabelsTests(unittest.TestCase):
         path[passed+2:-1, 1] += .45
         with self.assertRaisesRegex(ValueError, "通道方向"):
             check_task(path, task, .375)
+
+    def test_parallel_instruction_styles(self):
+        """同一入口三条路线的句式一致，变体含真实禁行出口且始终指明唯一走法。"""
+        grid = RoadGrid(rectangle(-12, -12, 12, 12))
+        site = Site(np.zeros(2), np.array([[0., 1.], [-1., 0.], [0., -1.], [1., 0.]]), 6.5, 0.)
+        variants = set()
+        for style in range(12):
+            starts = set()
+            for path, task in junction_paths(grid, site, 0):
+                task.update(start=path[0], goal=path[-1], decision_frame=12, completion_frame=53)
+                pair = instruction_variants(task, 91, 11, style=style)
+                self.assertEqual(pair, instruction_variants(task, 91, 11, style=style))
+                self.assertFalse(pair[0]["forbidden_mentions"])
+                self.assertTrue(pair[1]["forbidden_mentions"])
+                self.assertTrue(set(pair[1]["forbidden_mentions"]) <= task["forbidden"].keys())
+                starts.add(pair[0]["text"][slice(*pair[0]["steps"][0]["chars"])])
+                for desc in pair:
+                    variants.add(desc["text"])
+                    self.assertIn({"left": "左转", "right": "右转", "straight": "直行"}[task["choice"]],
+                                  desc["text"])
+                    self.assertEqual("".join(desc["text"][slice(*s["chars"])]
+                                             for s in desc["steps"]), desc["text"])
+            self.assertEqual(len(starts), 1)
+        self.assertGreater(len(variants), 25)
+
+    def test_lane_avoidance_is_direction_relative(self):
+        """同一路段换方向后，语言禁令仍应和车头的相对左右保持一致。"""
+        grid = RoadGrid(rectangle(-2, -9, 2, 9))
+        site = Site(np.zeros(2), np.array([[0., -1.], [0., 1.]]), 5., 0., 2.)
+        for approach in (0, 1):
+            for _, task in lane_paths(grid, site, approach):
+                task.update(decision_frame=25, completion_frame=25)
+                for style in range(12):
+                    positive, other = instruction_variants(task, 86, 10., style=style)
+                    self.assertNotEqual(positive["text"], other["text"])
+                    self.assertIn("10米", positive["text"])
+                    self.assertEqual(other["forbidden_mentions"], list(task["forbidden"]))
+                    if task["choice"] == "center":
+                        self.assertFalse(other["explicit_avoid"])
+                    else:
+                        banned = "右" if task["choice"] == "left" else "左"
+                        self.assertIn(banned, other["text"])
+                        self.assertIn("靠左" if banned == "右" else "靠右", other["text"])
 
     def test_lane_choice_and_reverse_direction(self):
         """同一走廊反向行走时禁止区域随之反转，误入或回中都不能冒充靠边。"""
@@ -197,9 +240,48 @@ class RoadBatchTests(unittest.TestCase):
                 media.get_next_data.return_value = np.ones((2, 2, 3), dtype=np.uint8)
                 self.assertEqual([x["instruction_zh"] for x, _ in iter_samples(root)], names)
                 self.assertEqual([v.args[0].parent.name for v in reader.call_args_list], names)
+                # 旧版索引默认全是训练数据，新版验证场景在训练加载时连视频都不能打开。
+                (root / "collection.json").write_text(json.dumps(
+                    {"scenes": {"river": {"split": "train"}, "garden": {"split": "val"}}}))
+                (root / "garden/training/train.jsonl").rename(root / "garden/training/val.jsonl")
+                (root / "garden/dataset.json").write_text(json.dumps({"split": "val"}))
+                reader.reset_mock()
+                self.assertEqual([x["instruction_zh"] for x, _ in iter_samples(root)], ["river"])
+                self.assertEqual(reader.call_count, 1)
+                self.assertEqual([x["instruction_zh"] for x, _ in iter_samples(root, split="val")],
+                                 ["garden"])
+                self.assertFalse(list(iter_samples(root / "garden")))
+                with self.assertRaises(ValueError):
+                    list(iter_samples(root, split="both"))
             (root / "collection.json").write_text(json.dumps({"scenes": {"..": {}}}))
             with self.assertRaisesRegex(ValueError, "场景名"):
                 list(iter_samples(root))
+
+    def test_no_split_leakage_through_aliases(self):
+        """目录改名或复制同一份采集位置，都不能让两份素材跨训练和验证集合。"""
+        seen = {}
+        first = np.array([[2., 1.], [5., 3.]])
+        check_split(seen, "park", "train", Path("mesh-a.ply"), first)
+        with self.assertRaisesRegex(ValueError, "跨集合"):
+            check_split(seen, "river", "val", Path("mesh-a.ply"), first+2.)
+        with self.assertRaisesRegex(ValueError, "跨集合"):
+            check_split(seen, "renamed", "val", Path("mesh-b.ply"), first.copy())
+        with self.assertRaisesRegex(ValueError, "跨集合"):
+            check_split(seen, "reordered", "val", Path("mesh-c.ply"), first[[1, 0, 1]])
+        check_split(seen, "garden", "val", Path("mesh-c.ply"), first+2.)
+
+    def test_no_leakage_when_copying_mesh_and_changing_cameras(self):
+        """同一碰撞文件即使改名且换了采集子集，也不能进两个集合。"""
+        with TemporaryDirectory() as tmp:
+            first, other = Path(tmp)/"a.ply", Path(tmp)/"b.ply"
+            first.write_bytes(b"same-mesh")
+            other.write_bytes(first.read_bytes())
+            seen = {}
+            check_split(seen, "a", "train", first, np.array([[0., 1.]]))
+            with self.assertRaisesRegex(ValueError, "跨集合"):
+                check_split(seen, "b", "val", other, np.array([[2., 3.]]))
+            other.write_bytes(b"diff-mesh")
+            check_split(seen, "b", "val", other, np.array([[2., 3.]]))
 
     def test_planning_does_not_overwrite_training_batch(self):
         """纯几何检查只写自己的报告，不得覆盖可用训练批次。"""

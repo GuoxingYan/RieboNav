@@ -48,7 +48,7 @@ const map=el("overview").getContext("2d"),overlay=el("overlay").getContext("2d")
 const summary=data.dataset.summary, groups=[...new Set(rows.map(r=>r.group))];
 const labels={approach:"接近路口",left:"左转",right:"右转",straight:"直行",follow:"沿路行驶",stop:"停车",align_left:"向左靠",align_right:"向右靠",align_center:"沿路直行",keep_left:"保持靠左",keep_right:"保持靠右",keep_center:"保持居中"};
 let item,base,frame=0,blind=false,stopAt=0,running=0,selected=0;
-el("title").textContent=data.dataset.scene_group+"　/　道路遵从";
+el("title").textContent=data.dataset.scene_group+"　/　道路遵从 · "+(data.dataset.split==="val"?"验证集":"训练集");
 el("summary").textContent=summary.groups+" 组同起点对照　·　"+rows.length+" 条轨迹　·　"+summary.instructions+" 条中文指令";
 el("notes").textContent="依据导航网格与碰撞网格中的障碍边界选路。地图上方为起步方向，箭头表示当前朝向。引导线、禁区与地图只用于复核。"+
 "全部 "+summary.frames.toLocaleString()+" 帧距最近采集点的平均水平距离为 "+summary.mean_capture_xz_m.toFixed(2)+" 米，最远 "+summary.max_capture_xz_m.toFixed(2)+" 米。";
@@ -150,6 +150,7 @@ function load(r,i=0){
  const ahead=(r.clear_m>=8?"至少 8":"约 "+r.clear_m.toFixed(2))+" 米";
  el("mapnote").textContent=r.edge?"虚线为通道轴线，绿色横线为出口，粗紫线为选定的参考边界。":"灰色虚线为拟合中线，中央三分之一为过渡带。";
  el("reference").textContent=(r.edge?angle+"。出口"+(r.edge.side==="left"?"左":"右")+"侧有 "+r.edge.span_m.toFixed(2)+" 米连续边界，与出路口后的朝向相差 "+r.edge.angle_error_deg.toFixed(1)+"°。":"")+"从停车点向前，网格上仍可直行"+ahead+"。";
+ if(r.start_wall)el("reference").textContent+=" 起点后方约 "+r.start_wall.distance_m.toFixed(1)+" 米有横向障碍，这条短支路只用作入口。";
  base=new Image();base.onload=()=>show(frame);base.src=r.map;
  instruction();show(i);
  film.onloadedmetadata=()=>jump(i);

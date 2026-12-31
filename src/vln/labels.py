@@ -4,39 +4,72 @@ import numpy as np
 from src.vln.roads import branch_name
 
 
-def instruction_variants(task, frame_count, length_m):
-    """仅根据已核验的几何条件写中文指令，同时给出分句字符范围与帧区间。"""
+def _junction_commands(task, style):
+    """同组共用接近和停车句式，只替换真实可选方向，三出口时明确指定去向。"""
+    choice = task["choice"]
+    if branch_name(task["entry"]["forward"], task["exit"]["forward"]) != choice:
+        raise ValueError("选路指令与出口不符")
+    action = {"left": "左转", "right": "右转", "straight": "直行"}[choice]
+    alternatives = sorted(task["forbidden"])
+    if not alternatives or choice in alternatives:
+        raise ValueError("路口缺少可区分的其他出口")
+    # 单一禁令只能在恰剩一个可选方向时独立使用。四岔口需再给出目标方向。
+    excluded = alternatives[style % len(alternatives)]
+    avoid = {"left": "别进左边的岔路", "right": "别进右边的岔路", "straight": "不要直行"}[excluded]
+    other = "走另一条路" if len(alternatives) == 1 and style % 2 == 0 else action
+    approach = ("沿当前道路向前走，", "沿路往前开，", "顺着这条路走，", "沿着当前道路行驶，")
+    decision = (f"到前方路口{action}。", f"在前面的路口{action}。", f"到了路口就{action}。")
+    remaining = round(float(np.dot(np.subtract(task["goal"], task["center"]),
+                                   task["exit"]["forward"]) - task["exit"]["bounds"][0][0]), 1)
+    if remaining <= 0:
+        raise ValueError("路口出口与停车位置顺序不符")
+    after = (f"出路口后沿路走约{remaining:g}米，", f"出了路口再往前开约{remaining:g}米，",
+             f"过了路口继续走约{remaining:g}米，")
+    end = style // len(approach)
+    return [(approach[style % 4], decision[style % 3], after[end % 3]),
+            (approach[(style + 1) % 4], f"到路口{avoid}，{other}。", after[(end + 1) % 3])], [excluded]
+
+
+def _lane_commands(task, style):
+    """用相对行驶方向描述路侧，只有真实存在的禁区才能写入负向指令。"""
+    choice = task["choice"]
+    if choice == "center":
+        if task["forbidden"]:
+            raise ValueError("居中任务不应带有单侧禁令")
+        forms = [("沿当前道路行驶，", "注意保持居中。"), ("顺着这条路往前走，", "一直走在路中间。"),
+                 ("沿路往前开，", "保持在道路中央。"), ("沿着路的中间走，", "保持这个方向。")]
+        return [forms[style % 4], forms[(style + 1) % 4]], []
+    side, avoid, banned = {"left": ("左", "右", "right"), "right": ("右", "左", "left")}[choice]
+    if list(task["forbidden"]) != [banned]:
+        raise ValueError("靠边指令与禁行侧不一致")
+    direct = [("沿当前道路向前走，", f"保持靠{side}行驶。"),
+              (f"往路的{side}边靠，", "沿这一侧往前开。"),
+              (f"顺着这条路靠{side}走，", "一直保持在这一侧。"),
+              (f"向{side}侧靠一点，", f"沿道路{side}侧继续走。")]
+    alternate = [(f"不要走道路{avoid}侧，", f"靠{side}一直往前走。"),
+                 (f"别往{avoid}边靠，", f"沿着这条路靠{side}行驶。"),
+                 (f"避开路的{avoid}侧，", f"保持靠{side}往前开。"),
+                 (f"不要走{avoid}边，", f"沿当前道路靠{side}走。")]
+    return [direct[style % 4], alternate[style % 4]], [banned]
+
+
+def instruction_variants(task, frame_count, length_m, *, style=0):
+    """为每个朝向生成一对可执行指令，并把每句话对齐到实际运动时间轴。"""
     choice = task["choice"]
     decision, complete = task["decision_frame"], task["completion_frame"]
     end = frame_count - 1
-    stop = "然后停下。"
+    if not 0 < decision <= complete < end:
+        raise ValueError("指令分句帧不在有效时间范围内")
     if task["type"] == "junction":
-        if branch_name(task["entry"]["forward"], task["exit"]["forward"]) != choice:
-            raise ValueError("选路指令与出口不符")
-        action = {"left": "左转", "right": "右转", "straight": "直行"}[choice]
-        avoid = {"left": "别进左边的岔路", "right": "别进右边的岔路", "straight": "不要直行"}
-        excluded = "，".join(avoid[k] for k in task["forbidden"])
-        other = "走另一条路" if len(task["forbidden"]) == 1 else action
-        # 以出口截面为参照，左右转与直行共用距离描述，避免总里程提前泄露走向。
-        remaining = round(np.dot(np.subtract(task["goal"], task["center"]),
-                                 task["exit"]["forward"]) - task["exit"]["bounds"][0][0])
-        after = f"出路口后沿这条通道再走约{remaining}米，"
-        commands = [
-            ("沿当前道路向前走，", f"到前方路口{action}。", after),
-            ("沿路往前走，", f"到路口{excluded}，{other}。", after),
-        ]
+        commands, mentioned = _junction_commands(task, style)
+        stop = ("然后停下。", "随后停车。", "就停下。")[style % 3]
         spans = [("approach", 0, decision), (choice, decision, complete),
                  ("follow", complete, end)]
     else:
-        commands = {
-            "left": [("沿当前道路向左侧靠，", "保持靠左行驶。"),
-                     ("不要走道路右侧，", "靠左一直往前走。")],
-            "center": [("沿当前道路行驶，", "注意保持居中。"),
-                       ("沿着这条路往前走，", "一直走在路中间。")],
-            "right": [("沿当前道路向右侧靠，", "保持靠右行驶。"),
-                      ("不要走道路左侧，", "靠右一直往前走。")],
-        }[choice]
-        stop = f"从出发算起，走约{round(length_m)}米就停下。"
+        commands, mentioned = _lane_commands(task, style)
+        distance = round(length_m)
+        stop = (f"从出发算起，走约{distance}米就停下。", f"一共走约{distance}米后停车。",
+                f"从起点往前约{distance}米就停下。")[style // 4 % 3]
         spans = [("align_" + choice, 0, decision), ("keep_" + choice, decision, end)]
     spans.append(("stop", end, end))
     variants = []
@@ -46,7 +79,8 @@ def instruction_variants(task, frame_count, length_m):
             steps.append({"type": kind, "obs_start": begin, "obs_end": finish,
                           "chars": [len(text), len(text) + len(phrase)]})
             text += phrase
-        variants.append({"text": text, "steps": steps, "explicit_avoid": bool(i and task["forbidden"])})
+        variants.append({"text": text, "steps": steps, "explicit_avoid": bool(i and mentioned),
+                         "forbidden_mentions": mentioned if i else []})
     return variants
 
 

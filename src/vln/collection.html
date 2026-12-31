@@ -13,11 +13,16 @@ button,a:hover{background:#006d5e;color:white;border-color:#006d5e}button:disabl
 article h2{font-size:19px;padding:12px 17px;margin:0;overflow-wrap:anywhere}article p,article section{margin:14px 17px}article p{min-height:3.2em}
 video{display:block;aspect-ratio:16/9;background:#143233;width:100%;object-fit:contain}section{justify-content:space-between}small,aside{font-size:14px;color:#4b6560}aside{margin:24px 0;line-height:1.9}
 #failed{color:#9f4520}label{display:inline-flex;align-items:center;gap:6px}input{accent-color:#006d5e}
+@media(min-width:780px){#gallery.pairs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+article h2{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+article h2 small{color:#12634f;font-weight:500}article h2 small.val{color:#6a4297}
+.missing{aspect-ratio:16/9;background:#eff2ef;color:#49625b;display:grid;place-content:center;text-align:center;padding:18px}
+#coverage{font-size:15px;color:#415e57}
 </style></head><body><main>
 <header><b>RieboNav　／　室外视觉语言导航</b><small id="count"></small></header>
 <h1>换一个场景，走同一种路线</h1>
 <p id="stats"></p>
-<nav><select id="type" aria-label="道路指令"></select><label><input type="checkbox" id="negative">换一种说法</label><button id="all">全部播放</button></nav>
+<nav><select id="type" aria-label="道路指令"></select><label><input type="checkbox" id="negative">换一种说法</label><button id="all">全部播放</button><span id="coverage" aria-live="polite"></span></nav>
 <div id="gallery"></div><aside id="metric"></aside><p id="failed" role="status"></p>
 </main><script type="application/json" id="batch">__COLLECTION__</script><script>
 "use strict";
@@ -28,7 +33,8 @@ const options={junction_left:"路口左转",junction_straight:"路口直行",jun
 get("count").textContent=cards.length+" 个场景　·　"+s.routes+" 条路线　·　"+s.instructions+" 条中文指令";
 get("stats").textContent="按导航网格查找路口，用两侧障碍边界校准朝向。切换指令对比第一视角，进入逐帧回放可查看参考边界、采集点和禁入区域。";
 for(const [key,label] of Object.entries(options))if(cards.some(c=>c.clips[key]))get("type").add(new Option(label,key));
-if(cards.length)get("metric").textContent=s.frames.toLocaleString()+" 帧实录，"+s.windows.toLocaleString()+" 个训练窗口。相机与最近采集点的水平距离平均 "+s.mean_capture_xz_m.toFixed(2)+" 米，95% 不超过 "+s.p95_capture_xz_m.toFixed(2)+" 米，最远 "+s.max_capture_xz_m.toFixed(2)+" 米。";
+get("gallery").classList.toggle("pairs",cards.length===4);
+if(cards.length)get("metric").textContent=s.frames.toLocaleString()+" 帧实录，训练集 "+batch.splits.train.windows.toLocaleString()+" 个窗口，验证集 "+batch.splits.val.windows.toLocaleString()+" 个窗口。相机与最近采集点的水平距离平均 "+s.mean_capture_xz_m.toFixed(2)+" 米，95% 不超过 "+s.p95_capture_xz_m.toFixed(2)+" 米，最远 "+s.max_capture_xz_m.toFixed(2)+" 米。";
 get("failed").textContent=Object.entries(batch.failures).map(([scene,error])=>scene+" 未通过检查，"+error).join("。");
 // 按真实视频状态更新播放按钮。
 function update(){
@@ -40,16 +46,25 @@ function update(){
 function display(){
  for(const old of document.querySelectorAll("video"))old.pause();
  get("gallery").replaceChildren();
+ const key=get("type").value;
+ get("coverage").textContent="所选类型　训练 "+(batch.splits.train.task_counts[key]||0)+" 条　·　验证 "+(batch.splits.val.task_counts[key]||0)+" 条";
  for(const card of cards){
   const base=encodeURIComponent(card.name)+"/",clip=card.clips[get("type").value];
   const box=document.createElement("article"),title=document.createElement("h2"),info=document.createElement("p"),details=document.createElement("section"),go=document.createElement("a"),note=document.createElement("small");
-  title.textContent=card.name;box.append(title);
+  const split=document.createElement("small");
+  split.className=card.stats.split;
+  split.textContent=(card.stats.split==="val"?"验证集":"训练集")+" · 同类 "+(card.stats.task_counts[key]||0)+" 条";
+  title.textContent=card.name;title.append(split);box.append(title);
   if(clip){
    const v=document.createElement("video");v.controls=true;v.playsInline=true;v.muted=true;v.src=base+clip.video;v.preload="auto";v.onplay=v.onpause=update;
    box.append(v);info.textContent=clip.texts[Number(get("negative").checked)];
-  }else info.textContent="当前场景没有通过验证的同类路线。";
-  go.textContent="逐帧检查 ↗";go.href=base+"index.html"+(clip?"#"+clip.route+(get("negative").checked?"-alt":""):"");
-  note.textContent=card.stats.routes+" 条路线 · 最远 "+card.stats.max_capture_xz_m.toFixed(2)+" 米";
+  }else{
+   const missing=document.createElement("div");missing.className="missing";
+   missing.textContent="未找到通过检查的「"+options[key]+"」路线";box.append(missing);
+   info.textContent="本场景可看"+Object.keys(card.clips).map(k=>options[k]).join("、")+"。";
+  }
+  go.textContent=clip?"逐帧检查 ↗":"查看其他路线 ↗";go.href=base+"index.html"+(clip?"#"+clip.route+(get("negative").checked?"-alt":""):"");
+  note.textContent="共 "+card.stats.routes+" 条 · 距采集点最远 "+card.stats.max_capture_xz_m.toFixed(2)+" 米";
   details.append(note,go);box.append(info,details);get("gallery").append(box);
  }
  update();

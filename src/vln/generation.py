@@ -151,21 +151,44 @@ def _summary(output, config, version, groups, candidates, rejected, island):
     print(f"几何检查通过，共 {len(entries)} 条路线、{len(groups)} 组同起点对照")
 
 
-def _select_sites(config, grid, pathfinder, island, prior):
-    """长路段不足时补查短路段，保持相同底盘和采集距离上限，按物理位置去重。"""
+def _attach_boundaries(config, grid, scene, island):
+    """仅为确有道路候选的岛读取离地障碍，避免在每个小岛重复扫描整幅碰撞网格。"""
+    cache = scene.directory / f"boundaries-v1-{island}.npy"
+    if cache.is_file() and cache.stat().st_mtime_ns >= scene.navmesh.stat().st_mtime_ns:
+        mask = np.load(cache, allow_pickle=False)
+    else:
+        mask = obstacle_mask(grid, scene.collision_mesh)
+        temp = cache.with_suffix(".tmp.npy")
+        np.save(temp, mask)
+        temp.replace(cache)
+    grid.attach_obstacles(mask, navmesh_cache_settings(config["navmesh"])["agent_radius_m"])
+
+
+def _select_sites(config, grid, pathfinder, island, prior, scene):
+    """仅补查不足类别的短路段，保留已选长路线、底盘和采集距离上限。"""
     options = config["road_vln"]
     limit = config["navigation"]["camera_trajectory_buffer_m"]
     reach, length = options["junction_reach_m"], options["road_length_m"]
-    sites = find_sites(grid, prior["tree"], limit, reach, length)
-    groups, rejected = plan_groups(grid, sites, pathfinder, island, config, prior)
-    missing = [kind for kind in sites
-               if len({g[0].task["site_id"] for g in groups if g[0].task["type"] == kind})
-               < options[kind + "_count"]]
-    if missing:
-        shorter = find_sites(grid, prior["tree"], limit, max(5.0, reach - 1), max(8.0, length - 2))
-        for kind in missing:
-            sites[kind].extend(shorter[kind])
-        groups, rejected = plan_groups(grid, sites, pathfinder, island, config, prior)
+    sites = {"junction": [], "corridor": []}
+    groups, rejected = [], []
+    budget = config["navigation"]["sample_attempts"]
+    for radius, distance in ((reach, length), (max(5., reach-1.), max(8., length-2.))):
+        missing = [kind for kind in sites if len(sites[kind]) < budget and
+                   len({g[0].task["site_id"] for g in groups if g[0].task["type"] == kind})
+                   < options[kind + "_count"]]
+        if not missing:
+            break
+        new = find_sites(grid, prior["tree"], limit, radius, distance, kinds=missing)
+        if not any(new.values()):
+            continue
+        if grid.obstacles is None:
+            _attach_boundaries(config, grid, scene, island)
+        for kind, candidates in new.items():
+            room = max(0, budget - len(sites[kind]))
+            sites[kind].extend(candidates)
+            new[kind] = candidates[:room]
+        groups, invalid = plan_groups(grid, new, pathfinder, island, config, prior, previous=groups)
+        rejected.extend(invalid)
     return sites, groups, rejected
 
 
@@ -200,15 +223,7 @@ def _choose_island(pathfinder, prior, config, scene):
         if best is not None and pathfinder.island_area(island) < 16:
             break
         grid = RoadGrid(pathfinder.build_navmesh_vertices(island))
-        # 反复规划同一场景时直接复用该岛的离地障碍。导航面重烘焙后自动失效。
-        cache = scene.directory / f"boundaries-v1-{island}.npy"
-        if cache.is_file() and cache.stat().st_mtime_ns >= scene.navmesh.stat().st_mtime_ns:
-            mask = np.load(cache, allow_pickle=False)
-        else:
-            mask = obstacle_mask(grid, scene.collision_mesh)
-            np.save(cache, mask)
-        grid.attach_obstacles(mask, navmesh_cache_settings(config["navmesh"])["agent_radius_m"])
-        sites, groups, rejected = _select_sites(config, grid, pathfinder, island, prior)
+        sites, groups, rejected = _select_sites(config, grid, pathfinder, island, prior, scene)
         count = len({group[0].task["site_id"] for group in groups})
         if count > score:
             score, best = count, (island, grid, sites, groups, rejected)

@@ -171,8 +171,8 @@ def _corridor(grid, center, distances, reach, cameras, limit):
     return Site(center, np.array([forward, -forward]), reach, float(score), half_width)
 
 
-def find_sites(grid, cameras, limit, junction_reach=6.5, road_length=10.0):
-    """在完整路网做环形扫描，再根据采集距离和路形对两类位置分别排序。"""
+def find_sites(grid, cameras, limit, junction_reach=6.5, road_length=10.0, *, kinds=None):
+    """分块扫描环形射线，补查短路段时只计算数量不足的类别。"""
     if not 5 <= junction_reach <= 12 or not 8 <= road_length <= 30 or not limit > 0:
         raise ValueError("路口探测半径需为 5–12 米，直路长度为 8–30 米，采集距离需为正")
     stride = max(1, round(0.5 / grid.resolution))
@@ -184,16 +184,25 @@ def find_sites(grid, cameras, limit, junction_reach=6.5, road_length=10.0):
     radii = np.arange(0.5, max(junction_reach, road_length / 2) + 0.25, 0.25)
     probe = radii[:, None, None] * _units(np.arange(0, 360, 3))
     sites = {"junction": [], "corridor": []}
-    for center in centers:
-        distances = grid.clearance(center + probe)
-        hub = _junction(center, distances[radii <= junction_reach], junction_reach,
-                        cameras, limit)
-        road = _corridor(grid, center, distances[radii <= road_length / 2],
-                         road_length / 2, cameras, limit)
-        if hub:
-            sites["junction"].append(hub)
-        if road:
-            sites["corridor"].append(road)
+    for start in range(0, len(centers), 64):
+        batch = centers[start:start+64]
+        distances = grid.clearance(batch[:, None, None, :] + probe)
+        for name, length, threshold, needed in (
+                ("junction", junction_reach, .25, 3),
+                ("corridor", road_length / 2, .30, 2)):
+            if kinds is not None and name not in kinds:
+                continue
+            rays = distances[:, :np.searchsorted(radii, length, side="right")]
+            # 统计连续扇区数的上界，只淘汰即使不去掉狭缝也无法成路的候选。
+            open_rays = rays.min(axis=1) > threshold
+            starts = open_rays & ~np.roll(open_rays, 1, axis=1)
+            for i in np.flatnonzero(starts.sum(axis=1) >= needed):
+                if name == "junction":
+                    site = _junction(batch[i], rays[i], length, cameras, limit)
+                else:
+                    site = _corridor(grid, batch[i], rays[i], length, cameras, limit)
+                if site:
+                    sites[name].append(site)
     for items in sites.values():
         items.sort(key=lambda candidate: candidate.score)
     return sites

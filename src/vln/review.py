@@ -115,6 +115,7 @@ def write_review(output, config, grid, prior, episodes):
                 "video": episode["video"], "group": episode["group"], "route": episode["route"],
                 "task": task, "fps": episode["fps"], "texts": texts[episode["episode_id"]],
                 "edge": reference, "clear_m": episode["checks"]["forward_clear_m"],
+                "start_wall": evidence[task["approach"]].get("front_barrier") if evidence else None,
                 "map": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode(),
                 "points": points.round(2).tolist(), "vectors": vectors.round(2).tolist(),
                 "xyz": pos.round(5).tolist(), "yaw": yaw.round(6).tolist(),

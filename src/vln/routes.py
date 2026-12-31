@@ -7,7 +7,8 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 from src.navigation.motion_primitives import motion_smoothness, time_parameterize_path
-from src.vln.boundaries import EXTRA_M, align_junction, boundary_evidence, forward_clearance
+from src.vln.boundaries import (EXTRA_M, align_junction, boundary_evidence, forward_clearance,
+                                front_barrier)
 from src.vln.roads import branch_name, left_of
 
 
@@ -113,6 +114,19 @@ def _exits(grid, site, approach):
     return gates
 
 
+def _junction_geometry(site):
+    """按路臂原始顺序保留出口与延伸段，使入口编号和独立复核证据一一对应。"""
+    return {"type": "junction", "center": site.center.tolist(),
+            "arms": [(site.center + d * (site.arm_length(i) + EXTRA_M)).tolist()
+                     for i, d in enumerate(site.directions)]}
+
+
+def valid_approaches(evidence):
+    """近墙短臂只能出发，其他所有出口须同时成立，不能删掉一个选项制造单解。"""
+    blocked = {i for i, arm in enumerate(evidence) if arm["front_barrier"] is not None}
+    return [i for i in range(len(evidence)) if not blocked - {i}]
+
+
 def junction_paths(grid, site, approach):
     """固定同一条接近段，平滑过渡至不同出口，所有未选出口均视为禁入。"""
     forward = -site.directions[approach]
@@ -128,9 +142,7 @@ def junction_paths(grid, site, approach):
         u = np.clip((s + blend) / (2 * blend), 0, 1)
         out = 2 * blend * (u**3 - 0.5 * u**4) + np.maximum(s - blend, 0)
         path = site.center + (s - out)[:, None] * forward + out[:, None] * direction
-        yield path, {"type": "junction", "center": site.center.tolist(),
-                     "arms": [(site.center + d * (site.arm_length(i) + EXTRA_M)).tolist()
-                              for i, d in enumerate(site.directions)],
+        yield path, {**_junction_geometry(site),
                      "choice": name, "entry": entry, "exit": gate,
                      "forbidden": {k: v for k, v in gates.items() if k != name}}
 
@@ -209,43 +221,58 @@ def _demonstrate(path, task, pathfinder, config, prior, camera_xyz):
     return Demonstration(path, frames, task, checks, capture)
 
 
-def plan_groups(grid, sites, pathfinder, island, config, prior):
-    """按地点成组接收同起点的所有选择，个别路线失败时继续尝试附近候选。"""
+def plan_groups(grid, sites, pathfinder, island, config, prior, *, previous=()):
+    """按地点成组接收所有选择，补查时复用之前的合格组和地点去重信息。"""
     heights = cKDTree(grid.vertices[:, [0, 2]])
     camera_xyz = cKDTree(prior["positions"])
     selected, rejected = [], []
     settings = config["road_vln"]
     for kind, builder in (("junction", junction_paths), ("corridor", lane_paths)):
-        centers = []
+        accepted = [group for group in previous if group[0].task["type"] == kind]
+        selected.extend(accepted)
+        # 某个地点可能只有非零编号的入口可用，补查仍按地点去重。
+        centers = list({g[0].task["site_id"]: np.asarray(g[0].task["center"])
+                        for g in accepted}.values())
         for site in sites[kind][:config["navigation"]["sample_attempts"]]:
             if len(centers) >= settings[kind + "_count"]:
                 break
             if any(np.linalg.norm(site.center - c) < 1.6 * site.reach for c in centers):
                 continue
+            evidence = []
+            approaches = range(len(site.directions))
             if kind == "junction":
                 try:
                     site = align_junction(grid, site, prior["tree"],
                                           config["navigation"]["camera_trajectory_buffer_m"])
+                    evidence = boundary_evidence(grid, _junction_geometry(site))
                 except ValueError as exc:
                     rejected.append({"type": kind, "center": site.center.tolist(),
                                      "reason": str(exc)})
                     continue
                 if any(np.linalg.norm(site.center - c) < 1.6 * site.reach for c in centers):
                     continue
+                approaches = valid_approaches(evidence)
+                for i in range(len(evidence)):
+                    if i not in approaches:
+                        rejected.append({"type": kind, "center": site.center.tolist(), "approach": i,
+                                         "reason": "目标出口前方有横跨通道的近墙",
+                                         "blocked_exits": {j: e["front_barrier"] for j, e in
+                                                           enumerate(evidence) if j != i and e["front_barrier"]}})
+                if not approaches:
+                    continue
             groups = []
-            evidence = None
-            for approach in range(len(site.directions)):
+            for approach in approaches:
                 group = []
                 try:
                     for xz, task in builder(grid, site, approach):
-                        if evidence is None:
-                            evidence = boundary_evidence(grid, task)
                         if grid.sample(grid.wall_distance, xz).min() < grid.wall_margin:
                             raise ValueError("路线离碰撞网格的离地障碍过近")
                         heading = task["exit"]["forward"] if "exit" in task else task["forward"]
                         extra = forward_clearance(grid, xz[-1], heading)
                         if extra < EXTRA_M:
                             raise ValueError("停车点前方的道路延伸不足")
+                        if kind == "corridor" and front_barrier(grid, xz[-1], heading):
+                            raise ValueError("直路停车点前方有横跨通道的近墙")
                         # 末端延伸不写入训练轨迹，独立核对它确实位于同一连通岛。
                         extension = xz[-1] + np.linspace(0, EXTRA_M, 31)[:, None] * heading
                         _ground(pathfinder, island, heights, grid.vertices, extension)
@@ -264,7 +291,7 @@ def plan_groups(grid, sites, pathfinder, island, config, prior):
                     rejected.append({"type": kind, "center": site.center.tolist(),
                                      "approach": approach, "reason": str(exc)})
                     break
-            if len(groups) == len(site.directions):
+            if len(groups) == len(approaches):
                 centers.append(site.center)
                 selected.extend(groups)
     return selected, rejected

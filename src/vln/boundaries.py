@@ -2,10 +2,10 @@
 from dataclasses import replace
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, maximum_filter1d
 from scipy.spatial import cKDTree
 
-from src.vln.roads import left_of
+from src.vln.roads import branch_name, left_of
 
 
 # 方向需要由同一侧足够长、贴近出口且与出口平行的实测边缘支撑。
@@ -44,11 +44,40 @@ def obstacle_mask(grid, mesh):
     return gaussian_filter(weight, 0.85) > 0.65
 
 
+def _arm_axes(site, origin, resolution, dx, dz):
+    """斜交路口按各条支路分别估计障碍切向，要求每条支路有一致的实测方向。"""
+    power = dx**2 + dz**2
+    j, i = np.nonzero(power > 1e-5)
+    tangent = np.column_stack((-dz[j, i], dx[j, i]))
+    points = origin + np.column_stack((i, j)) * resolution - site.center
+    weight = power[j, i]
+    result = []
+    for direction in site.directions:
+        along = points @ direction
+        across = points @ left_of(direction)
+        band = ((along >= 2.6) & (along <= site.reach + 2.5) & (np.abs(across) < 4.8)
+                & ((tangent @ direction)**2 > .7 * weight))
+        # 二倍角使两侧法向相反的边缘投票给同一轴向，最后按向外方向消除正负歧义。
+        tx, tz = tangent[band].T
+        vector = np.sum((tx + 1j*tz)**2)
+        if abs(vector) < max(.5, .8 * weight[band].sum()):
+            return None
+        angle = np.angle(vector) / 2
+        axis = np.array([np.cos(angle), np.sin(angle)])
+        result.append(axis if direction @ axis >= 0 else -axis)
+    for i, outward in enumerate(result):
+        choices = [branch_name(-outward, d) for k, d in enumerate(result) if k != i]
+        if None in choices or len(set(choices)) < len(choices):
+            return None
+    return np.asarray(result)
+
+
 def _axis(grid, site):
-    """用四倍角合并垂直与平行的墙线，低一致性区域仍须逐臂通过实际障碍检查。"""
+    """优先采用墙线主方向，斜交岔路须由每条支路的局部切向独立支持。"""
     x, z = np.rint((site.center - grid.base) / grid.resolution).astype(int)
     r = round(10 / grid.resolution)
-    mask = grid.obstacles[max(0, z-r):z+r, max(0, x-r):x+r]
+    z0, x0 = max(0, z-r), max(0, x-r)
+    mask = grid.obstacles[z0:z+r, x0:x+r]
     dz, dx = np.gradient(gaussian_filter(mask.astype(float), 2))
     weight = dx**2 + dz**2
     if weight.sum() < 1e-6:
@@ -58,10 +87,16 @@ def _axis(grid, site):
     base = np.angle(axis if abs(axis) >= 0.20 else np.exp(4j * angles).mean()) / 4
     bins = np.rint((angles - base) / (np.pi / 2))
     axes = base + bins * (np.pi / 2)
+    common = np.column_stack([np.cos(axes), np.sin(axes)])
+    # 交点稍有偏移就可能令粗扇区呈直角，因此直接比较两种实测方向。
+    origin = grid.base + np.array([x0, z0]) * grid.resolution
+    local = _arm_axes(site, origin, grid.resolution, dx, dz)
+    if local is not None and np.min((common * local).sum(axis=1)) < np.cos(np.deg2rad(10)):
+        return local
     if (len(np.unique(bins % 4)) != len(bins)
             or np.max(np.abs(axes - angles)) > np.deg2rad(40)):
         raise ValueError("分支与周边建筑或障碍的主方向不一致")
-    return np.column_stack([np.cos(axes), np.sin(axes)])
+    return common
 
 
 def _continuous(flags):
@@ -87,18 +122,38 @@ def forward_clearance(grid, goal, direction):
     return float(stations[max(0, count - 1)])
 
 
-def _sections(grid, centers, direction, reach):
-    """沿射线每 25 厘米采样一次，两侧按 15 厘米间隔测量第一处离地障碍。"""
+def front_barrier(grid, goal, direction):
+    """检查停车点前三米有无横跨通道的近墙，允许局部立柱与有开口的侧墙。"""
+    stations = np.arange(61) * .05
+    across = np.arange(-20, 21) * .10
+    points = (np.asarray(goal) + stations[:, None, None] * direction
+              + across[:, None] * left_of(direction))
+    solid = grid.sample(grid.obstacles, points)
+    # 纵向容忍前后各 15 厘米的测量起伏，中心线仍须在当前截面命中真实障碍。
+    coverage = maximum_filter1d(solid, size=7, axis=0).mean(axis=1)
+    available = _clear(grid, points).sum(axis=1) * .10
+    closed = np.flatnonzero(solid[:, len(across) // 2] & (coverage >= .75) & (available < .5))
+    if not len(closed):
+        return None
+    i = closed[0]
+    return {"distance_m": float(stations[i]), "coverage": float(coverage[i]),
+            "available_m": float(available[i])}
+
+
+def _longitudinal(grid, centers, direction, reach):
+    """每 25 厘米检查纵向通行，第一次遇到阻断后该射线的其余部分均无效。"""
     stations = np.arange(0, reach + 5.01, 0.25)
     points = centers[:, None, :] + stations[:, None] * direction
-    clear = _clear(grid, points)
-    available = np.logical_and.accumulate(clear, axis=1)
+    return stations, points, np.logical_and.accumulate(_clear(grid, points), axis=1)
+
+
+def _widths(grid, points, direction):
+    """仅在通过轴向初筛的射线上，每 15 厘米测量两侧的第一处离地障碍。"""
     offsets = np.arange(0.30, 5.61, 0.15)
     normal = left_of(direction)
     across = np.array([-1, 1])[:, None, None] * normal * offsets[:, None]
     hits = grid.sample(grid.obstacles, points[:, :, None, None, :] + across)
-    width = np.where(hits.any(axis=-1), offsets[hits.argmax(axis=-1)], np.nan)
-    return stations, points, available, width
+    return np.where(hits.any(axis=-1), offsets[hits.argmax(axis=-1)], np.nan)
 
 
 def _parallel_sections(stations, width, available, length):
@@ -147,16 +202,19 @@ def boundary_evidence(grid, task):
         delta = arm - c
         span = round(float(np.linalg.norm(delta) - EXTRA_M), 3)
         direction = delta / np.linalg.norm(delta)
-        stations, points, available, widths = _sections(grid, c[None], direction, span)
-        extra = forward_clearance(grid, c + span * direction, direction)
+        stations, points, available = _longitudinal(grid, c[None], direction, span)
+        stop = c + span * direction
+        extra = forward_clearance(grid, stop, direction)
         if not available[0, round((span + EXTRA_M) * 4)] or extra < EXTRA_M:
             raise ValueError("出口前方延伸复查未通过")
+        widths = _widths(grid, points, direction)
         _, match, support = _parallel_sections(stations, widths, available, span)
         lengths = _continuous(match)[0]
         edges = _fit_edges(stations, points[0], widths[0], direction, match[0], support[0], span)
         if not any(e["supports_axis"] for e in edges):
             raise ValueError("未找到支撑分支方向的连续障碍段")
         result.append({"axis_end_xz": arm, "extra_clear_m": extra,
+                       "front_barrier": front_barrier(grid, stop, direction),
                        "parallel_m": lengths.tolist(), "support": support[0].tolist(),
                        "edges": edges})
     return result
@@ -164,10 +222,21 @@ def boundary_evidence(grid, task):
 
 def _measure_arm(grid, cameras, limit, centers, direction, reach):
     """沿同一方向测量多个候选，检查停车点前方余量、侧墙平行程度和居中偏差。"""
-    stations, points, available, width = _sections(grid, centers, direction, reach)
-    distances = cameras.query(points)[0]
+    stations, points, available = _longitudinal(grid, centers, direction, reach)
     scores = np.full(len(centers), np.inf)
     lengths = np.zeros(len(centers))
+    # 无法通行最短分支或已偏离采集带的交点，无需展开双侧截面。
+    keep = np.flatnonzero(available[:, round((5. + EXTRA_M) * 4)])
+    if not len(keep):
+        return scores, lengths
+    distances = cameras.query(points[keep])[0]
+    near_axis = distances[:, stations <= 5.].max(axis=1) < limit
+    keep = keep[near_axis]
+    if not len(keep):
+        return scores, lengths
+    distances = distances[near_axis]
+    width = _widths(grid, points[keep], direction)
+    available = available[keep]
     for length in np.arange(5.0, reach + 2.51, 0.5):
         # 允许单臂随局部通道长短变化，禁止选到沿当前方向再走 1.5 米即被阻断的出口。
         near = distances[:, stations <= length]
@@ -183,9 +252,10 @@ def _measure_arm(grid, cameras, limit, centers, direction, reach):
         bias = np.abs(np.diff(np.nan_to_num(med, nan=4.0), axis=1)).ravel()
         cost = (0.5*bias + 0.5*near[ids].mean(axis=1) + 0.3*near[ids].max(axis=1)
                 - support.sum(axis=1) - 0.1*runs.max(axis=1) + 0.18*abs(length-reach))
-        better = supported & (cost < scores[ids])
-        scores[ids[better]] = cost[better]
-        lengths[ids[better]] = length
+        indices = keep[ids]
+        better = supported & (cost < scores[indices])
+        scores[indices[better]] = cost[better]
+        lengths[indices[better]] = length
     return scores, lengths
 
 
@@ -200,17 +270,22 @@ def align_junction(grid, site, cameras, limit):
     scores = 0.30 * np.linalg.norm(centers - site.center, axis=1)
     lengths, directions = [], []
     for axis in axes:
+        # 交点必须同时支持所有出口，后续臂只需检查仍有希望的交点。
+        viable = np.flatnonzero(np.isfinite(scores))
+        if not len(viable):
+            break
         cost = np.full(len(centers), np.inf)
         span = np.zeros(len(centers))
         heading = np.zeros_like(centers)
         for angle in np.deg2rad([0, -3, 3, -6, 6]):
             vec = axis * np.cos(angle) + left_of(axis) * np.sin(angle)
-            loss, arm = _measure_arm(grid, cameras, limit, centers, vec, site.reach)
+            loss, arm = _measure_arm(grid, cameras, limit, centers[viable], vec, site.reach)
             loss += 4 * abs(angle)
-            improve = loss < cost
-            cost[improve] = loss[improve]
-            span[improve] = arm[improve]
-            heading[improve] = vec
+            improve = loss < cost[viable]
+            indices = viable[improve]
+            cost[indices] = loss[improve]
+            span[indices] = arm[improve]
+            heading[indices] = vec
         lengths.append(span)
         directions.append(heading)
         scores += cost

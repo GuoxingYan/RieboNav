@@ -4,9 +4,9 @@ import unittest
 import numpy as np
 from scipy.spatial import cKDTree
 
-from src.vln.boundaries import align_junction, boundary_evidence, forward_clearance
+from src.vln.boundaries import align_junction, boundary_evidence, forward_clearance, front_barrier
 from src.vln.roads import RoadGrid, Site, branch_name, find_sites
-from src.vln.routes import junction_paths
+from src.vln.routes import Demonstration, junction_paths, plan_groups, valid_approaches
 
 
 def rectangle(x0, z0, x1, z1):
@@ -36,6 +36,22 @@ def tee_with_walls(degrees=0):
     site = Site(np.zeros(2), directions @ rotation.T, 6.5, 0.)
     cameras = cKDTree(np.indices((29, 29)).reshape(2, -1).T - 14)
     return grid, site, cameras
+
+
+def oblique_tee(degrees):
+    """用真实三角面拼接斜交丁字路，从碰撞边界独立校验侧路方向。"""
+    radians = np.deg2rad(degrees)
+    side = np.array([-np.sin(radians), -np.cos(radians)])
+    normal = np.array([side[1], -side[0]])
+    wing = rectangle(0, -1.35, 13, 1.35).astype(float)
+    wing[:, :, [0, 2]] = wing[:, :, [0, 2]] @ np.stack([side, normal])
+    grid = RoadGrid(np.vstack([rectangle(-1.35, -14, 1.35, 14), wing]))
+    z, x = np.indices(grid.distance.shape) * grid.resolution
+    points = np.stack([x, z], axis=-1) + grid.base
+    opening = (points @ side >= 0) & (abs(points @ normal) < 1.85)
+    grid.attach_obstacles((abs(points[:, :, 0]) > 1.85) & ~opening, .525)
+    cameras = cKDTree(np.indices((31, 31)).reshape(2, -1).T - 15)
+    return grid, cameras, side
 
 
 class RoadGeometryTests(unittest.TestCase):
@@ -116,6 +132,19 @@ class RoadGeometryTests(unittest.TestCase):
         self.assertEqual(task["choice"], "left")
         self.assertEqual(len(boundary_evidence(grid, task)), 3)
 
+    def test_nonorthogonal_intersection(self):
+        """真实支路与主路斜交时，转向应沿支路侧墙，不能强行转成直角。"""
+        for degrees in (65., 115.):
+            with self.subTest(degrees=degrees):
+                grid, cameras, direction = oblique_tee(degrees)
+                initial = find_sites(grid, cameras, 1.5, kinds=["junction"])["junction"][0]
+                aligned = align_junction(grid, initial, cameras, 1.5)
+                self.assertGreater((aligned.directions @ direction).max(), np.cos(np.deg2rad(4)))
+                index = int(aligned.directions[:, 1].argmax())
+                paths = {t["choice"]: t for _, t in junction_paths(grid, aligned, index)}
+                self.assertEqual(set(paths), {"left", "straight"})
+                self.assertEqual(len(boundary_evidence(grid, paths["left"])), 3)
+
     def test_gaps_do_not_add_up_to_a_wall(self):
         """两侧都由间隔障碍组成时，不能靠累加短段长度假定存在连续墙线。"""
         grid, site, _ = tee_with_walls()
@@ -138,3 +167,45 @@ class RoadGeometryTests(unittest.TestCase):
         self.assertLess(forward_clearance(grid, [-6.5, 0], [-1., 0]), 1.5)
         with self.assertRaisesRegex(ValueError, "延伸"):
             boundary_evidence(grid, task)
+
+    def test_near_wall_only_permits_outbound_start(self):
+        """短臂虽有 1.5 米余量，正前方整墙仍使它只能作为来向，保留左右对照。"""
+        grid, site, _ = tee_with_walls()
+        straight = Site(site.center, np.array([[0., 1.], [-1., 0.], [0., -1.]]), 6.5, 0.)
+        z, x = np.indices(grid.distance.shape) * grid.resolution
+        x, z = x + grid.base[0], z + grid.base[1]
+        _, task = next(junction_paths(grid, straight, 0))
+        self.assertEqual(valid_approaches(boundary_evidence(grid, task)), [0, 1, 2])
+        grid.attach_obstacles(grid.obstacles | (np.abs(x + 8.8 + .1*z) < .095))
+        evidence = boundary_evidence(grid, task)
+        self.assertGreater(evidence[1]["extra_clear_m"], 1.5)
+        barrier = evidence[1]["front_barrier"]
+        self.assertAlmostEqual(barrier["distance_m"], 2.3, delta=.2)
+        self.assertGreaterEqual(barrier["coverage"], .75)
+        self.assertEqual(valid_approaches(evidence), [1])
+        choices = {t["choice"] for _, t in junction_paths(grid, straight, 1)}
+        self.assertEqual(choices, {"left", "right"})
+        grid.attach_obstacles(grid.obstacles | (z > 8.8))
+        self.assertEqual(valid_approaches(boundary_evidence(grid, task)), [])
+
+    def test_front_barrier_ignores_side_walls_and_pillars(self):
+        """两侧平行墙或可绕开的立柱都不能单独证明前方整条路封闭。"""
+        grid = RoadGrid(rectangle(-6, -6, 6, 6))
+        z, x = np.indices(grid.distance.shape) * grid.resolution
+        x, z = x + grid.base[0], z + grid.base[1]
+        for mask in (np.abs(x) > .85, (abs(x) < .5) & (abs(z - 2.5) < .25), z > 3.25):
+            grid.attach_obstacles(mask)
+            self.assertIsNone(front_barrier(grid, [0, 0], [0., 1.]))
+
+    def test_shorter_pass_does_not_count_entrances_as_sites(self):
+        """原始入口零被筛掉后，短路补查仍须保留该地点，且不重复规划同一路口。"""
+        grid, site, cameras = tee_with_walls()
+        prior = {"positions": grid.vertices, "tree": cameras}
+        config = {"navigation": {"sample_attempts": 3},
+                  "road_vln": {"junction_count": 2, "corridor_count": 0}}
+        task = {"site_id": "junction_00", "type": "junction", "approach": 1, "center": [0, 0]}
+        demo = Demonstration(np.empty((0, 3)), [], task, {}, np.empty(0))
+        accepted, rejected = plan_groups(
+            grid, {"junction": [site], "corridor": []}, None, 0, config, prior, previous=[[demo]])
+        self.assertEqual(accepted, [[demo]])
+        self.assertEqual(rejected, [])

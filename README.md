@@ -82,6 +82,16 @@ python -m scripts.navigation.generate_road_vln \
 
 直接执行 `python -m scripts.navigation.generate_road_vln` 可只生成智寓。加 `--plan-only` 可只看几何筛选结果。多场景运行后打开 `outputs/road-vln/index.html`，选择“路口左转”，点击东二门的“逐帧检查”。右侧地图的粗紫线是校准转向的障碍边界，绿色横线是应通过的出口。点击“停车”可核对车头是否顺着通道。详见[场景准备、选路依据与训练读取](docs/road-vln.md)。
 
+要在新地点验证遵从能力，可以整座场景留作验证集。以原始 Z-up 万达广场为例，首次使用先转换到独立目录，之后只需运行第二条命令。回放会分开统计训练与验证样本，缺少可用出口时保留缺项。
+
+```bash
+python scripts/scene/prepare_gaussian_scene.py \
+  --scene data/Wanda_Plaza --out outputs/prepared/Wanda_Plaza
+python -m scripts.navigation.generate_road_vln \
+  --scenes data/dongermen data/zhiyu data/xiaochijie outputs/prepared/Wanda_Plaza \
+  --val-scenes Wanda_Plaza --output outputs/road-vln-four
+```
+
 ### 生成楼梯上行、掉头和下行轨迹
 
 [楼梯示例配置](configs/examples/stairs-glb.yaml) 在智寓场景固定放置 `data/stairs_glb/stair-exterior-concrete-pt.glb`。轨迹从梯脚出发，逐级上行，在顶部平滑掉头 180°，沿原路下楼。输入为已准备好的 Habitat Y-up 场景和 GLB，不需要 `parameters.csv`。

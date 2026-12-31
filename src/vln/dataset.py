@@ -94,15 +94,19 @@ def _write_lines(path, rows):
     temp.replace(path)
 
 
-def export_dataset(output, config, version, demos):
-    """通过同步与反例检查后写入按路线分组的训练集，不作跨地点泛化声明。"""
+def export_dataset(output, config, version, demos, *, split="train"):
+    """按场景确定集合，按共同起点固定措辞风格，避免从句式推测目标选择。"""
     output = Path(output)
+    if split not in ("train", "val"):
+        raise ValueError("集合必须为 train 或 val")
     fps = config["motion"]["fps"]
     scene = config["road_vln"]["scene_group"]
     anchor = config["navigation"]["camera_anchor_height_m"]
     height = config["motion"]["camera_height_m"] - anchor
     radius = config["navmesh"]["agent_width_m"] / 2
     summary = _validate_alternatives(demos, radius, fps)
+    style_base = int(config_digest([scene, config["navigation"]["seed"]])[:8], 16)
+    group_styles = {}
     episodes, instructions, rows = [], [], []
     for i, demo in enumerate(demos):
         folder = output / f"route_{i:04d}"
@@ -129,7 +133,7 @@ def export_dataset(output, config, version, demos):
         family = scene + "_" + task["site_id"]
         entry = {"episode_id": episode_id, "route": folder.name, "scene_group": scene,
                  "route_family_id": family, "group": family + "_" + str(task["approach"]),
-                 "split": "train", "frames": len(positions), "fps": fps, "sha256": hashes,
+                 "split": split, "frames": len(positions), "fps": fps, "sha256": hashes,
                  "video": video.relative_to(output).as_posix(),
                  "poses": camera.relative_to(output).as_posix(),
                  "motion": (supervision / "motion.npz").relative_to(output).as_posix(),
@@ -139,18 +143,20 @@ def export_dataset(output, config, version, demos):
             entry["boundaries"] = (supervision / "boundaries.json").relative_to(output).as_posix()
         episodes.append(entry)
         examples = list(windows(motion, fps))
-        for variant in instruction_variants(task, len(positions), demo.checks["length_m"]):
+        style = group_styles.setdefault(entry["group"], (style_base + len(group_styles)) % 12)
+        for variant in instruction_variants(task, len(positions), demo.checks["length_m"], style=style):
             instruction_id = config_digest(dict(variant, episode_id=episode_id))[:20]
             ref = {"episode_id": episode_id, "instruction_id": instruction_id}
-            instructions.append({**ref, **variant, "source": "navmesh_zh_v1"})
+            instructions.append({**ref, **variant, "source": "navmesh_zh_v2"})
             rows.extend({**ref, **sample} for sample in examples)
     if len({e["episode_id"] for e in episodes}) != len(episodes):
         raise ValueError("重复的物理路线")
     _write_lines(output / "episodes.jsonl", episodes)
     _write_lines(output / "instructions.jsonl", instructions)
-    _write_lines(output / "training/train.jsonl", rows)
+    _write_lines(output / "training" / f"{split}.jsonl", rows)
     capture = np.concatenate([d.capture for d in demos])
     summary.update(routes=len(episodes), frames=len(capture), instructions=len(instructions),
+                   distinct_texts=len({v["text"] for v in instructions}),
                    negative_instructions=sum(v["explicit_avoid"] for v in instructions),
                    windows=len(rows), stop_windows=sum(r["target"]["stop_now"] for r in rows),
                    max_pts_error_s=max(e["checks"]["max_pts_error_s"] for e in episodes),
@@ -158,7 +164,7 @@ def export_dataset(output, config, version, demos):
                    p95_capture_xz_m=float(np.percentile(capture, 95)))
     write_json_atomic(output / "dataset.json", {
         "schema": "road-vln-zh-v1", "scene_group": scene, "source": version,
-        "status": "geometry_verified", "split": "train", "fps": fps,
+        "status": "geometry_verified", "split": split, "fps": fps,
         "coordinates": "Habitat Y-up，局部前向为正、左向为正、左转为正",
         "future_local": ["forward_m", "left_m", "yaw_rad"],
         "actions": ["signed_m", "delta_yaw_rad", "dt_s"],
