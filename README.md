@@ -7,6 +7,7 @@
 - 根据场景网格构建可通行区域，为差速和阿克曼底盘生成导航路线。
 - 生成直行、转弯、倒车等运动轨迹，并支持静态障碍物挑战场景。
 - 使用 Habitat-GS 生成相机 RGB/深度数据、位姿、MCAP 和路线诊断结果。
+- 用导航面发现岔路，沿碰撞网格中的障碍边界校准通道方向，生成中文道路遵从指令、第一视角和未来两秒动作标签。
 - 通过独立流程生成包含行人交互的动态避障数据。
 
 ## 快速生成
@@ -66,6 +67,20 @@ bash scripts/environment/run_batch_50.sh \
 bash scripts/environment/run_validation.sh \
   --config configs/default.yaml --count 4 --output outputs/rich-single-actions
 ```
+
+### 生成室外道路遵从 VLN 数据
+
+在项目根目录使用 Habitat-GS 环境，确保系统可调用 `ffprobe`。同一起点可以按要求靠左、居中、靠右，或在路口左转、直行、右转。每条轨迹配两种中文说法，包括“别进右边的岔路”等禁行指令。选路、生成中文与动作对齐都在本地运行，无需大模型。
+
+```bash
+conda activate cloudrobo-habitat-gs
+export LD_LIBRARY_PATH="/usr/local/cuda-12.4/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# 同一份参数生成东二门、智寓和小吃街，场景目录可替换
+python -m scripts.navigation.generate_road_vln \
+  --scenes data/dongermen data/zhiyu data/xiaochijie --output outputs/road-vln
+```
+
+直接执行 `python -m scripts.navigation.generate_road_vln` 可只生成智寓。加 `--plan-only` 可只看几何筛选结果。多场景运行后打开 `outputs/road-vln/index.html`，选择“路口左转”，点击东二门的“逐帧检查”。右侧地图的粗紫线是校准转向的障碍边界，绿色横线是应通过的出口。点击“停车”可核对车头是否顺着通道。详见[场景准备、选路依据与训练读取](docs/road-vln.md)。
 
 ### 生成楼梯上行、掉头和下行轨迹
 

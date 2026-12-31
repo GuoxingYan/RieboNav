@@ -1,0 +1,189 @@
+<!doctype html>
+<!-- 中文道路遵从数据审阅页。叠加路线只在本地绘制，训练视频保持原始画面。 -->
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>道路遵从 · 第一视角回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f2;color:#1c3132;font:15px/1.55 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1320px,95%);margin:0 auto;padding-bottom:24px}header,.row,nav,.controls,.meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:17px 0;border-bottom:1px solid #ccd7d2;justify-content:space-between}header strong{font-size:19px;letter-spacing:.01em}header strong:before{content:"";display:inline-block;background:#007d6b;width:15px;height:15px;margin-right:10px;transform:skew(-20deg)}
+button,select{font:inherit;border:1px solid #c3d0cb;padding:7px 14px;border-radius:7px;cursor:pointer;color:inherit;background:white;max-width:100%}button:hover,select:hover{border-color:#008370}button[aria-pressed=true],button.primary{background:#006f5e;color:white;border-color:#006f5e}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #de8f32}
+nav{margin:19px 0;justify-content:space-between}.row{gap:8px}small,.meta,#version{font-size:14px;color:#526966}
+#speech{font-weight:600;font-size:clamp(18px,1.65vw,24px);margin:0 0 18px;line-height:1.5}
+#speech span.now{color:#006955;background:#daf0df;border-radius:4px}
+.layout{display:grid;grid-template-columns:minmax(0,1.78fr) minmax(0,1fr);gap:16px;align-items:start}.view{position:relative;background:#143436;aspect-ratio:16/9;border-radius:10px;overflow:hidden}
+video,canvas{display:block;width:100%;height:auto}#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#overview{aspect-ratio:1;border-radius:10px}
+.caption{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 0;color:#46615b;font-size:14px}
+label{display:inline-flex;align-items:center;gap:5px}input{accent-color:#006f5e}.controls{margin:17px 0;gap:8px}.controls input{flex:1;min-width:80px}
+.legend{gap:13px;display:flex;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:14px}.legend i{display:inline-block;vertical-align:middle;width:13px;height:8px;border-radius:2px;margin-right:5px}
+aside{border-top:1px solid #ccd7d2;padding-top:15px}aside strong{font-size:18px}.meta{margin:10px 0;justify-content:space-between}
+#steps button{font-size:14px}#status{color:#864e19}a{color:#006f5e}footer{font-size:13px;color:#546762;margin-top:18px;line-height:1.9}
+[hidden]{display:none!important}body.blind .layout{grid-template-columns:minmax(0,900px);justify-content:center}body.blind .audit{display:none}body.blind #speech{max-width:900px;margin:0 auto 16px}#quiz{justify-content:center;margin:16px 0}
+@media(max-width:800px){.layout{grid-template-columns:1fr}.map{width:min(100%,480px);margin:auto}.controls button{padding:7px 10px}header{gap:8px}nav{gap:10px}.controls input{min-width:110px}.meta{justify-content:start}.controls output{font-size:13px}button,select{min-height:40px}#speech{font-size:18px}main{width:93%}}
+</style></head><body><main>
+<header><strong id="title">RieboNav　道路遵从</strong><small id="summary"></small><button id="blind">试做选路题</button></header>
+<nav class="audit"><div class="row"><select id="location" aria-label="入口与行进方向"></select><div class="row" id="choices"></div></div>
+<div class="row"><select id="variant" aria-label="指令表述"><option value="0">正向指令</option><option value="1">约束指令</option></select><button id="next">下一组 →</button></div></nav>
+<div id="quiz" class="row" hidden></div><p id="speech"></p>
+<div class="layout">
+<section><div class="view"><video id="film" muted playsinline preload="auto"></video><canvas id="overlay" width="640" height="360" class="audit"></canvas></div>
+<div class="caption"><span>第一视角 · 原始 RGB</span><label class="audit"><input id="guide" type="checkbox" checked>叠加参考路径</label><span id="status" role="status"></span></div>
+<div class="controls"><button class="primary" id="play">播放</button><button id="prevFrame" aria-label="上一帧">−1 帧</button><button id="nextFrame" aria-label="下一帧">+1 帧</button><input id="seek" type="range" min="0" value="0" step="1" aria-label="逐帧定位"><output id="clock"></output></div>
+<div class="row audit" id="steps"></div></section>
+<section class="map audit"><canvas id="overview" width="600" height="600" role="img" aria-label="入口朝上的局部导航网格与轨迹"></canvas>
+<div class="legend"><span><i style="background:#008271"></i>路线</span><span><i style="background:#e59527"></i>未来 2 秒</span><span><i style="background:#90a9d6"></i>采集点</span><span><i style="background:#5e7072"></i>实体障碍</span><span id="walls"><i style="background:#643c96"></i>拟合边界</span><span id="avoid"><i style="background:#ec8a76"></i>禁入区</span></div>
+<small id="mapnote"></small><div id="reference"></div></section></div>
+<aside class="audit"><div class="row"><strong id="action"></strong><span id="motion"></span></div>
+<div class="meta"><span id="distance"></span><span id="progress"></span><span id="capture"></span><a id="source">查看原始视频 ↗</a></div></aside>
+<footer class="audit" id="notes"></footer>
+</main>
+<script id="data" type="application/json">__VLN_DATA__</script>
+<script>
+"use strict";
+// 页面内所有审阅数据均由本地导出，使用同一路线的帧序号同步各视图。
+const data=JSON.parse(document.getElementById("data").textContent), rows=data.records;
+// 统一查询固定的界面元素。
+function el(id){return document.getElementById(id)}
+const film=el("film"),seek=el("seek"),locations=el("location"),variant=el("variant");
+const map=el("overview").getContext("2d"),overlay=el("overlay").getContext("2d");
+const summary=data.dataset.summary, groups=[...new Set(rows.map(r=>r.group))];
+const labels={approach:"接近路口",left:"左转",right:"右转",straight:"直行",follow:"沿路行驶",stop:"停车",align_left:"向左靠",align_right:"向右靠",align_center:"沿路直行",keep_left:"保持靠左",keep_right:"保持靠右",keep_center:"保持居中"};
+let item,base,frame=0,blind=false,stopAt=0,running=0,selected=0;
+el("title").textContent=data.dataset.scene_group+"　/　道路遵从";
+el("summary").textContent=summary.groups+" 组同起点对照　·　"+rows.length+" 条轨迹　·　"+summary.instructions+" 条中文指令";
+el("notes").textContent="依据导航网格与碰撞网格中的障碍边界选路。地图上方为起步方向，箭头表示当前朝向。引导线、禁区与地图只用于复核。"+
+"全部 "+summary.frames.toLocaleString()+" 帧距最近采集点的平均水平距离为 "+summary.mean_capture_xz_m.toFixed(2)+" 米，最远 "+summary.max_capture_xz_m.toFixed(2)+" 米。";
+// 以入口为单位组织对照，切换后可直接比较同一时刻的录像。
+function groupRows(group){return rows.filter(r=>r.group===group)}
+// 按任务类型显示相对方向。
+function choice(r){return labels[r.task.type==="junction"?r.task.choice:"keep_"+r.task.choice]}
+for(const [i,key] of groups.entries()){
+ const t=groupRows(key)[0].task, number=Number(t.site_id.split("_").pop())+1;
+ const label=t.type==="junction"?"路口 "+number+" · 入口 "+(t.approach+1):"直路 "+number+" · 方向 "+(t.approach+1);
+ locations.add(new Option(label,String(i)));
+}
+// 将当前帧和底图中相同的轨迹点连接起来。
+function stroke(ctx,points,color,width){
+ if(points.length<2)return;
+ ctx.beginPath();ctx.lineJoin=ctx.lineCap="round";ctx.lineWidth=width;ctx.strokeStyle=color;
+ for(const [x,y] of points)ctx.lineTo(x,y);
+ ctx.stroke();
+}
+// 将前方路面点以名义针孔模型投影，过滤相机后方和跨越近裁剪面的点。
+function drawGuide(i){
+ overlay.clearRect(0,0,640,360);
+ if(!el("guide").checked||blind)return;
+ const [x,y,z]=item.xyz[i],yaw=item.yaw[i],c=Math.cos(yaw),s=Math.sin(yaw);
+ const f=320/Math.tan(data.camera.hfov_deg*Math.PI/360),path=[];
+ for(const [px,py,pz] of item.xyz.slice(i)){
+   const depth=-s*(px-x)-c*(pz-z);
+   if(depth<0.25)continue;
+   path.push([319.5+f*(c*(px-x)-s*(pz-z))/depth,179.5+f*(y+data.height-py)/depth]);
+ }
+ stroke(overlay,path,"rgba(6,42,39,.65)",7);stroke(overlay,path,"#52ffcd",3.5);
+}
+// 标注机器人当前位置、剩余路径与未来两秒动作，尾段不补造目标点。
+function drawMap(i,end){
+ if(!base.naturalWidth)return;
+ map.drawImage(base,0,0);
+ const points=item.points;
+ map.setLineDash([11,11]);stroke(map,points,"#008271",6);map.setLineDash([]);
+ stroke(map,points.slice(0,i+1),"#008271",8);
+ stroke(map,points.slice(i,end+1),"#e59527",10);
+ const [gx,gy]=points.at(-1);map.fillStyle="#006452";map.fillRect(gx-8,gy-8,16,16);
+ const [x,y]=points[i], [dx,dy]=item.vectors[i];
+ map.save();map.translate(x,y);map.rotate(Math.atan2(dy,dx));map.fillStyle="#063d3c";map.strokeStyle="#fff";map.lineWidth=3;
+ map.beginPath();map.moveTo(22,0);map.lineTo(-14,14);map.lineTo(-9,0);map.lineTo(-14,-14);map.closePath();map.fill();map.stroke();map.restore();
+}
+// 切分指令和步骤按钮，按钮绑定的帧均来自导出的对齐记录。
+function instruction(){
+ const text=item.texts[selected];el("speech").replaceChildren();el("steps").replaceChildren();
+ for(const step of text.steps){
+  const part=document.createElement("span");part.textContent=text.text.slice(...step.chars);el("speech").append(part);
+  const b=document.createElement("button");b.textContent=labels[step.type];b.onclick=()=>jump(step.obs_start);el("steps").append(b);
+ }
+}
+// 用真实时间轴更新进度、当前语句与局部运动量。
+function show(i){
+ frame=Math.min(stopAt,Math.max(0,i));seek.value=frame;
+ const fps=item.fps,end=Math.min(frame+2*fps,item.points.length-1);
+ el("clock").textContent=(frame/fps).toFixed(1)+" / "+(stopAt/fps).toFixed(1)+" 秒";
+ if(blind)return;
+ drawMap(frame,end);drawGuide(frame);
+ const text=item.texts[selected],active=text.steps.findLastIndex(s=>s.obs_start<=frame);
+ for(let j=0;j<text.steps.length;j++){
+  el("speech").children[j].classList.toggle("now",j===active);
+  el("steps").children[j].setAttribute("aria-pressed",j===active);
+ }
+ const angle=(item.yaw[end]-item.yaw[frame])*180/Math.PI,dist=item.progress[end]-item.progress[frame];
+ el("action").textContent=labels[text.steps[active].type];
+ el("motion").textContent=end===frame?"本帧发出停止信号":"未来 "+((end-frame)/fps).toFixed(1)+" 秒行进 "+dist.toFixed(2)+" 米，"+(Math.abs(angle)<0.1?"朝向保持不变":(angle>0?"向左":"向右")+"转 "+Math.abs(angle).toFixed(1)+"°");
+ el("progress").textContent="行程 "+item.progress[frame].toFixed(2)+" / "+item.length.toFixed(2)+" 米";
+ el("distance").textContent=item.route+"　·　第 "+frame+" 帧";
+ el("capture").textContent="距最近采集点 "+item.distance[frame].toFixed(2)+" 米";
+}
+// 按整数帧定位，微小偏移避免浮点舍入回到前一帧。
+function jump(i){
+ film.pause();show(i);film.currentTime=(frame+.01)/item.fps;
+}
+// 按实际播放时钟刷新，同时限制选路题的可见范围。
+function tick(){
+ const i=Math.floor(film.currentTime*item.fps+.00001);
+ if(blind&&i>=stopAt){jump(stopAt);return}
+ if(i!==frame)show(i);
+ if(!film.paused)running=requestAnimationFrame(tick);
+}
+// 切换同组样本，保留时间和指令版本，跨组时从头播放。
+function load(r,i=0){
+ film.pause();item=r;stopAt=blind?Math.max(0,r.task.decision_frame-1):r.points.length-1;
+ if(blind&&r.task.type==="corridor")stopAt=Math.round(.9*r.fps);
+ seek.max=stopAt;el("source").href=r.video;
+ el("status").textContent="";el("choices").replaceChildren();
+ for(const candidate of groupRows(r.group)){
+  const b=document.createElement("button");b.textContent=choice(candidate);
+  b.setAttribute("aria-pressed",r===candidate);b.onclick=()=>load(candidate,frame);el("choices").append(b);
+ }
+ variant.options[1].text=r.texts[1].explicit_avoid?"禁行指令":"换一种说法";variant.value=selected;
+ el("avoid").hidden=!Object.keys(r.task.forbidden).length;
+ el("walls").hidden=r.task.type!=="junction";
+ const turn=(r.yaw.at(-1)-r.yaw[0])*180/Math.PI;
+ const angle=Math.abs(turn)<0.5?"保持原方向":(turn>0?"向左":"向右")+"偏转 "+Math.abs(turn).toFixed(0)+"°";
+ const ahead=(r.clear_m>=8?"至少 8":"约 "+r.clear_m.toFixed(2))+" 米";
+ el("mapnote").textContent=r.edge?"虚线为通道轴线，绿色横线为出口，粗紫线为选定的参考边界。":"灰色虚线为拟合中线，中央三分之一为过渡带。";
+ el("reference").textContent=(r.edge?angle+"。出口"+(r.edge.side==="left"?"左":"右")+"侧有 "+r.edge.span_m.toFixed(2)+" 米连续边界，与出路口后的朝向相差 "+r.edge.angle_error_deg.toFixed(1)+"°。":"")+"从停车点向前，网格上仍可直行"+ahead+"。";
+ base=new Image();base.onload=()=>show(frame);base.src=r.map;
+ instruction();show(i);
+ film.onloadedmetadata=()=>jump(i);
+ film.src=r.video;
+}
+// 盲选阶段只展示指令与决策前画面，选择后才显示参考答案。
+function quiz(){
+ blind=!blind;document.body.classList.toggle("blind",blind);el("quiz").hidden=!blind;
+ el("blind").textContent=blind?"返回审阅":"试做选路题";
+ const r=blind?rows[Math.floor(Math.random()*rows.length)]:item;
+ locations.value=groups.indexOf(r.group);el("quiz").replaceChildren();
+ load(r,blind?0:r.task.decision_frame);
+ if(!blind)return;
+ for(const option of groupRows(r.group)){
+  const b=document.createElement("button");b.textContent=choice(option);
+  b.onclick=()=>{quiz();el("status").textContent=option===r?"选路正确":"选择了"+choice(option)+"，参考为"+choice(r)};
+  el("quiz").append(b);
+ }
+}
+locations.onchange=()=>load(groupRows(groups[Number(locations.value)])[0]);
+variant.onchange=()=>{selected=Number(variant.value);instruction();show(frame)};
+el("guide").onchange=()=>drawGuide(frame);
+el("next").onclick=()=>{locations.value=(Number(locations.value)+1)%groups.length;locations.onchange()};
+el("blind").onclick=quiz;
+seek.oninput=()=>jump(Number(seek.value));el("prevFrame").onclick=()=>jump(frame-1);el("nextFrame").onclick=()=>jump(frame+1);
+el("play").onclick=()=>{if(film.paused){if(frame===stopAt)jump(0);film.play().catch(()=>{el("status").textContent="请使用支持 H.264 的浏览器"})}else film.pause()};
+film.onplay=()=>{el("play").textContent="暂停";cancelAnimationFrame(running);tick()};
+film.onpause=()=>{el("play").textContent="播放";cancelAnimationFrame(running)};
+film.onended=()=>show(stopAt);
+film.onerror=()=>{el("status").textContent="视频无法读取，请完整解压后打开"};
+// 从批次对照页直接定位相同路线和指令版本。
+const initial=location.hash.slice(1);
+const start=rows.find(r=>r.route===initial.replace(/-alt$/,""))||rows[0];
+selected=Number(initial.endsWith("-alt"));
+locations.value=groups.indexOf(start.group);
+load(start);
+</script></body></html>

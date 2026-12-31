@@ -1,0 +1,64 @@
+# 智寓室外道路遵从。用独立的导航面和通用差速底盘录制同起点的对照样本。
+scene:
+  directory: data/zhiyu
+
+navmesh:
+  cell_size_m: 0.05
+  cell_height_m: 0.05
+  agent_width_m: 0.75
+  obstacle_clearance_m: 0.15
+  agent_height_m: 0.45
+  max_climb_m: 0.2
+  max_slope_deg: 35.0
+  edge_max_error_m: 0.0
+
+navigation:
+  seed: 17
+  sample_attempts: 150
+  min_route_length_m: 8.0
+  max_route_length_m: 30.0
+  start: null
+  goal: null
+  use_camera_trajectory_prior: true
+  camera_trajectory_file: data/zhiyu/cameras.json
+  # 所有相机帧到最近采集点的最大水平距离，单位米。
+  camera_trajectory_buffer_m: 1.5
+  camera_anchor_height_m: 0.45
+
+motion:
+  model: differential_drive
+  linear_speed_mps: 1.0
+  angular_speed_radps: 1.2
+  max_acceleration_mps2: 1.0
+  max_deceleration_mps2: 1.5
+  max_lateral_acceleration_mps2: 1.0
+  max_angular_acceleration_radps2: 2.4
+  curve_sample_spacing_m: 0.05
+  fps: 10
+  camera_height_m: 1.5
+
+camera:
+  width: 640
+  height: 360
+  hfov_deg: 69.0
+  near_m: 0.05
+  far_m: 2000.0
+
+output:
+  video: true
+  poses_json: true
+  rgb_keyframes: true
+  mcap: false
+
+road_vln:
+  scene_group: zhiyu
+  # 额外约束真实相机的三维距离，避免靠近高程不同的采集点。
+  max_camera_3d_m: 2.1
+  # 数量是物理地点数。路口遍历各入口与出口，直路双向各生成左、中、右。
+  junction_count: 2
+  corridor_count: 2
+  junction_reach_m: 6.5
+  road_length_m: 10.0
+
+generation:
+  composition_mode: single
